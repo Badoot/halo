@@ -13,8 +13,8 @@ moe_balancing: none
 # --- Parallelism (single-GPU / DP LoRA; no EP needed for attention LoRA) ---
 expert_parallel_size: 1
 
-# --- Dataset (already ships explicit train.jsonl + validation.jsonl; do not set test_size) ---
-dataset: Badoot/ztd-gemma4-sft
+# --- Dataset (public Apache-2.0 split; ships train.jsonl + validation.jsonl; do not set test_size) ---
+dataset: Badoot/zero-trust-gemma4-sft
 conversation_field: messages
 tools_field: tools
 
@@ -47,7 +47,7 @@ warmup_steps: 20
 seed: 42
 
 # --- Output ---
-output_dir: /mnt/halo/checkpoints/gemma4-26b-a4b-zt-sft-lora
+output_dir: /outputs/checkpoints/gemma4-26b-a4b-zt-sft-lora
 eval_strategy: steps
 eval_steps: 50
 save_steps: 100

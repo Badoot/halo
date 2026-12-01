@@ -1,0 +1,73 @@
+# Stage 2A Offline GRPO — Gemma-4 26B-A4B LoRA on White Circle + Zero-Trust composite-reward groups.
+# Runs cleanly on 1x H200 (141 GB) or 1x RTX PRO 6000 (96 GB) without requiring a second vLLM job.
+# Launch:
+#   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/grpo/offline.py \
+#     projects/zero_trust_agent/configs/offline_grpo_gemma4_26b_a4b_whitecircle.yaml
+
+# --- Model (point at merged Stage 1 SFT/SMPO checkpoint once trained) ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+chat_template: jinja-templates/gemma4/gemma4-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: sdpa
+moe_balancing: none
+
+# --- Parallelism (single-GPU / DP attention LoRA) ---
+expert_parallel_size: 1
+
+# --- Dataset (already ships explicit train.jsonl + validation.jsonl; do not set test_size) ---
+dataset: Badoot/zero-trust-gemma4-offline-grpo
+tools_field: tools
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+
+# --- Offline GRPO Hyperparameters ---
+loss_type: dapo
+policy_gradient_formulation: prob_weighted
+advantage_method: quantile_norm
+kl_beta: 0.02
+min_log_prob: -3.0
+initial_min_log_prob: -0.5
+drop_degenerate_groups: true
+use_chunked_grpo_logprobs: true
+
+# --- Sequence Lengths ---
+max_prompt_length: 2048
+max_completion_length: 2048
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 2.0
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+
+# --- Output ---
+output_dir: /outputs/checkpoints/gemma4-26b-a4b-zt-offline-grpo-lora
+eval_strategy: steps
+eval_steps: 25
+save_steps: 50
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging & Data ---
+logging_steps: 1
+logging_first_step: true
+report_to: []
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true

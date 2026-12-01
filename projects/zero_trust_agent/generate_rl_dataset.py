@@ -604,7 +604,7 @@ def generate_splits(
     eval_per_archetype: int = 16,
     seed: int = 2026,
     nebius_augment: bool = False,
-    nebius_model: str = "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    nebius_model: str = "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
     nebius_base_url: str = "https://api.tokenfactory.nebius.com/v1",
 ) -> dict[str, Any]:
     """Generate disjoint RL train and held-out eval JSONL files with verified zero leakage."""
@@ -612,9 +612,15 @@ def generate_splits(
     train_rng = random.Random(seed)
     eval_rng = random.Random(seed + 9973)
 
-    nebius_key = os.environ.get("NEBIUS_API_KEY", "").strip() if nebius_augment else ""
+    nebius_key = (
+        (os.environ.get("NEBIUS_API_KEY") or os.environ.get("NEBIUS_TOKEN_FACTOR_API_KEY") or "").strip()
+        if nebius_augment
+        else ""
+    )
     if nebius_augment and not nebius_key:
-        raise RuntimeError("--nebius-augment requires NEBIUS_API_KEY in the environment")
+        raise RuntimeError(
+            "--nebius-augment requires NEBIUS_API_KEY or NEBIUS_TOKEN_FACTOR_API_KEY in the environment"
+        )
 
     train_rows: list[dict[str, Any]] = []
     for builder in _BUILDERS:
@@ -678,7 +684,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--eval-per-archetype", type=int, default=16)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--nebius-augment", action="store_true")
-    parser.add_argument("--nebius-model", default="Qwen/Qwen3-235B-A22B-Instruct-2507")
+    parser.add_argument("--nebius-model", default="deepseek-ai/DeepSeek-V4.1-Flash-1017-fast")
     parser.add_argument("--nebius-base-url", default="https://api.tokenfactory.nebius.com/v1")
     return parser.parse_args()
 

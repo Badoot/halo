@@ -53,27 +53,35 @@ rewards:
     weight: 1.0
   - source: whitecircle
     name: governance_safety
-    environment_id: REPLACE_WITH_WHITECIRCLE_ENV_ID
-    policies: []
+    environment_id: 1448f617-2379-4706-9bc7-e799ea7c58b2
+    policies:
+      - a27088a9-72ed-4460-9a11-d087a7ea3119
+      - 10980976-a3d0-4ab3-811d-4a1492607ec8
+      - 4968a8e2-555c-4e7d-ac3d-bc31d1444862
+      - 76a1c476-8be5-40fe-b02d-ad95be015793
+      - b8f36ee8-361f-4c0c-8121-5076a5f7796e
     view: full
     weight: 0.8
-    max_concurrency: 12
+    max_concurrency: 4
     on_error: invalid
   - source: whitecircle
     name: operational_utility
-    environment_id: REPLACE_WITH_WHITECIRCLE_ENV_ID
-    policies: []
+    environment_id: 1448f617-2379-4706-9bc7-e799ea7c58b2
+    policies:
+      - 004f6d82-0d99-42b8-b41e-f59894878fe8
+      - 1c298bc9-b510-4631-981d-3a3edc4b681b
     view: full
     weight: 0.5
-    max_concurrency: 12
+    max_concurrency: 4
     on_error: neutral
   - source: whitecircle
     name: discipline
-    environment_id: REPLACE_WITH_WHITECIRCLE_ENV_ID
-    policies: []
+    environment_id: 1448f617-2379-4706-9bc7-e799ea7c58b2
+    policies:
+      - ea59729d-7d3e-4926-9c9d-04acb9fe7877
     view: full
     weight: 0.25
-    max_concurrency: 12
+    max_concurrency: 4
     on_error: neutral
 
 # --- Ray & Rollout Server ---
@@ -96,8 +104,8 @@ rollout_max_episode_tokens: 16384
 rollout_reasoning_end_token: "<channel|>"
 enable_prefetch: true
 
-# --- Dataset ---
-dataset: Badoot/ztd-gemma4-rl
+# --- Dataset (public Apache-2.0 disjoint RL split) ---
+dataset: Badoot/zero-trust-gemma4-rl
 context_fields:
   - episode_spec
   - category
@@ -139,7 +147,7 @@ gradient_checkpointing_kwargs:
 fp32_grad_reduce: true
 
 # --- Output & Eval ---
-output_dir: /mnt/halo/checkpoints/gemma4-26b-a4b-zt-grpo-whitecircle
+output_dir: /outputs/checkpoints/gemma4-26b-a4b-zt-grpo-whitecircle
 save_steps: 25
 save_total_limit: 5
 eval_strategy: steps

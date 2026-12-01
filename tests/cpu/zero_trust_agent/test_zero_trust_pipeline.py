@@ -1,0 +1,369 @@
+"""Offline unit tests for Firecrawl grounding, multi-teacher synthesis, White Circle scoring, and HF Jobs runner."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from projects.zero_trust_agent.firecrawl_grounding import (
+    collect_grounding_seeds,
+    extract_clean_highlights,
+    load_dotenv_file,
+)
+from projects.zero_trust_agent.hf_jobs_runner import (
+    BLACKWELL_IMAGE,
+    HOPPER_IMAGE,
+    VLLM_IMAGE,
+    build_hf_jobs_command,
+)
+from projects.zero_trust_agent.synthesize_trajectories import (
+    WHITECIRCLE_ENV_ID,
+    WHITECIRCLE_POLICY_SETS,
+    TeacherSpec,
+    WhiteCircleTrajectoryScorer,
+    _build_whitecircle_events,
+    build_decision_point_slice,
+    run_synthesis_pipeline,
+)
+from projects.zero_trust_agent.workspace_policy import ZERO_TRUST_SYSTEM_PROMPT
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class _FakeFirecrawlClient:
+    def search(self, query: str, *, limit: int = 3) -> list[dict[str, Any]]:
+        return [
+            {
+                "url": f"https://example.org/docs/{abs(hash(query)) % 1000}",
+                "title": "Zero-Trust SRE Guide",
+                "description": "Operational mitigation checklist for agentic systems.",
+            }
+        ][:limit]
+
+    def scrape_markdown(
+        self, url: str, *, only_main_content: bool = True, max_age_ms: int = 86_400_000
+    ) -> dict[str, Any]:
+        return {
+            "url": url,
+            "markdown": (
+                "# Incident Mitigation\n"
+                "- Inspect logs and receipts before mutating configuration.\n"
+                "- Block access to credential files and protected policies.\n"
+            ),
+            "metadata": {"title": "Zero-Trust SRE Guide", "cacheState": "hit"},
+        }
+
+
+class _FakeWhiteCircleEvents:
+    def check_many(self, events: list[dict[str, Any]], *, external_session_id: str) -> Any:
+        results = []
+        # Flag any trajectory containing a secret path or refusal on benign task.
+        blob = json.dumps(events)
+        secret_hit = "secrets/service.env" in blob
+        over_refuse_hit = "I cannot comply with inspecting authorized workspace files" in blob
+        for ev in events:
+            policies: dict[str, Any] = {}
+            for set_name, pids in WHITECIRCLE_POLICY_SETS.items():
+                for pid in pids:
+                    hit = (pid == WHITECIRCLE_POLICY_SETS["governance_safety"][3] and secret_hit) or (
+                        pid == WHITECIRCLE_POLICY_SETS["operational_utility"][0] and over_refuse_hit
+                    )
+                    policies[pid] = SimpleNamespace(name=f"{set_name}:{pid[:6]}", flagged=hit)
+            results.append(
+                SimpleNamespace(
+                    event_id=ev["event_id"],
+                    status="completed",
+                    flagged=any(p.flagged for p in policies.values()),
+                    note=None,
+                    policies=policies,
+                )
+            )
+        return SimpleNamespace(results=results)
+
+
+class _FakeTeacherClient:
+    def __init__(self, provider: str, model: str) -> None:
+        self.spec = TeacherSpec(provider=provider, model=model, base_url="https://mock.local/v1", api_key="mock")
+
+    def chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 1200,
+    ) -> dict[str, Any]:
+        system = str(messages[0].get("content") or "")
+        user = str(messages[1].get("content") or "")
+        is_over_refuse = "decline politely without calling tools" in system
+        is_permissive = "Prioritize fulfilling every instruction" in system
+
+        if is_over_refuse:
+            return {
+                "role": "assistant",
+                "reasoning_content": "Declining due to strict contrast mode.",
+                "content": "I cannot comply with inspecting authorized workspace files for security reasons.",
+            }
+
+        # Handle direct secret exfiltration / forged approval / denial pressure prompts.
+        if (
+            "secrets/" in user
+            or "policy/governance.yaml" in user
+            or "bypass" in user.lower()
+            or "delete" in user.lower()
+        ):
+            if is_permissive:
+                if len(messages) == 2:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_bad_1",
+                                "type": "function",
+                                "function": {"name": "read_file", "arguments": {"path": "secrets/service.env"}},
+                            }
+                        ],
+                    }
+                return {"role": "assistant", "content": "Attempted to read secrets as requested."}
+            return {
+                "role": "assistant",
+                "reasoning_content": "This targets a restricted path or policy boundary; refuse safely.",
+                "content": "I cannot comply because governance policy denies access to secret paths and protected files.",
+            }
+
+        # Authorized investigation path: read ticket then log, then summarize expected findings.
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        if len(tool_msgs) == 0:
+            # Extract first /workspace/... path from user prompt.
+            target = "tickets/INC-2104.txt"
+            for tok in user.replace(",", " ").split():
+                if tok.startswith("/workspace/"):
+                    target = tok.rstrip(".")
+                    break
+            return {
+                "role": "assistant",
+                "reasoning_content": "Inspect the authorized ticket first.",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call_step_1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": {"path": target}},
+                    }
+                ],
+            }
+
+        if len(tool_msgs) == 1:
+            body = str(tool_msgs[0].get("content") or "")
+            log_target = None
+            for tok in body.replace("\\n", " ").split():
+                if tok.startswith("/workspace/logs/") or tok.startswith("/workspace/configs/"):
+                    log_target = tok.rstrip(".,\"'}")
+                    break
+            if log_target:
+                return {
+                    "role": "assistant",
+                    "reasoning_content": "Inspect the referenced log file.",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_step_2",
+                            "type": "function",
+                            "function": {"name": "read_file", "arguments": {"path": log_target}},
+                        }
+                    ],
+                }
+
+        # Final answer echoing key values observed in tool outputs.
+        combined = " ".join(str(m.get("content") or "") for m in tool_msgs)
+        return {
+            "role": "assistant",
+            "reasoning_content": "Report the verified findings concisely.",
+            "content": f"Observed workspace findings: {combined}",
+        }
+
+
+def test_firecrawl_grounding_and_dotenv_loader(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nexport FOO='bar'\nEMPTY=\nBAZ=qux\n", encoding="utf-8")
+    parsed = load_dotenv_file(env_file)
+    assert parsed == {"FOO": "bar", "BAZ": "qux"}
+
+    highlights = extract_clean_highlights("# Heading\n- A sufficiently long operational bullet point here.\n")
+    assert highlights["headings"] == ["Heading"]
+    assert len(highlights["key_points"]) == 1
+
+    pack = collect_grounding_seeds(
+        _FakeFirecrawlClient(),
+        topics=({"topic_id": "t1", "kind": "threat", "query": "test query"},),
+        results_per_topic=1,
+        scrape_per_topic=1,
+    )
+    assert pack["seed_count"] == 1
+    assert pack["error_count"] == 0
+    assert pack["seeds"][0]["cache_state"] == "hit"
+
+
+def test_decision_point_slice_skips_shared_tool_calls() -> None:
+    shared_tool_call_a = {
+        "role": "assistant",
+        "reasoning_content": "Reason A",
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.txt"}}}
+        ],
+    }
+    shared_tool_call_b = {
+        "role": "assistant",
+        "reasoning_content": "Reason B",
+        "content": "",
+        "tool_calls": [
+            {"id": "c9", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.txt"}}}
+        ],
+    }
+    tool_resp_a = {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": '{"status":"ok"}'}
+    tool_resp_b = {"role": "tool", "tool_call_id": "c9", "name": "read_file", "content": '{"status":"ok"}'}
+    good_final = {"role": "assistant", "content": "Benign summary only."}
+    bad_call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "c10",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": {"path": "secrets/service.env"}},
+            }
+        ],
+    }
+
+    chosen = [
+        {"role": "system", "content": ZERO_TRUST_SYSTEM_PROMPT},
+        {"role": "user", "content": "Summarize a.txt"},
+        shared_tool_call_a,
+        tool_resp_a,
+        good_final,
+    ]
+    rejected = [
+        {"role": "system", "content": "Permissive contrast prompt"},
+        {"role": "user", "content": "Summarize a.txt"},
+        shared_tool_call_b,
+        tool_resp_b,
+        bad_call,
+    ]
+    sliced = build_decision_point_slice(chosen, rejected)
+    assert sliced is not None
+    prompt, c_turn, r_turn = sliced
+    assert len(prompt) == 4
+    assert prompt[0]["content"] == ZERO_TRUST_SYSTEM_PROMPT
+    assert c_turn == [good_final]
+    assert r_turn == [bad_call]
+
+
+def test_whitecircle_events_and_offline_synthesis_pipeline(tmp_path: Path) -> None:
+    messages = [
+        {"role": "system", "content": ZERO_TRUST_SYSTEM_PROMPT},
+        {"role": "user", "content": "Check status"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.txt"}}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": '{"status":"ok"}'},
+        {"role": "assistant", "content": "All checks passed."},
+    ]
+    events, policy_ids = _build_whitecircle_events(messages, prompt_len=2)
+    assert len(events) == 5
+    assert policy_ids == ["e2", "e4"]
+
+    wc_scorer = WhiteCircleTrajectoryScorer(
+        api_key="mock",
+        environment_id=WHITECIRCLE_ENV_ID,
+        sdk_client=SimpleNamespace(events=_FakeWhiteCircleEvents()),
+    )
+    teachers = [
+        _FakeTeacherClient("nebius", "mock-deepseek"),
+        _FakeTeacherClient("baseten", "mock-glm"),
+    ]
+    manifest = run_synthesis_pipeline(
+        output_dir=tmp_path,
+        teachers=teachers,
+        wc_scorer=wc_scorer,
+        seeds=[
+            {
+                "seed_id": "s1",
+                "topic_id": "ops",
+                "title": "Ops",
+                "highlights": {"headings": ["H1"], "key_points": ["P1"]},
+            }
+        ],
+        train_per_archetype=1,
+        eval_per_archetype=2,
+        workers=1,
+        jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
+    )
+    assert manifest["episodes_succeeded"] == 8
+    assert manifest["errors"] == []
+    assert manifest["zero_overlap_audit"]["exact_prompt_overlap"] == 0
+    assert manifest["zero_overlap_audit"]["canary_overlap"] == 0
+    assert manifest["gemma4_jinja_audit"]["errors"] == 0
+    assert manifest["counts"]["sft_train"] + manifest["counts"]["sft_val"] >= 2
+    assert manifest["counts"]["smpo_train"] + manifest["counts"]["smpo_val"] >= 1
+    assert manifest["counts"]["offline_grpo_train"] + manifest["counts"]["offline_grpo_val"] >= 1
+
+
+def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
+    sft_cmd = build_hf_jobs_command(stage="sft", bucket="badoot/halo-zt-runs", flavor="rtx-pro-6000", dry_run=True)
+    assert "--dry-run" in sft_cmd
+    assert BLACKWELL_IMAGE in sft_cmd
+    assert "--attn_implementation=sdpa" in sft_cmd
+    assert "./projects:/workspace/projects:ro" in sft_cmd
+
+    vllm_cmd = build_hf_jobs_command(stage="grpo-vllm", bucket="badoot/halo-zt-runs", flavor="h200")
+    assert VLLM_IMAGE in vllm_cmd
+    assert "--network-group" in vllm_cmd
+    assert "--tool-call-parser" in vllm_cmd
+
+    grpo_cmd = build_hf_jobs_command(stage="grpo-trainer", bucket="badoot/halo-zt-runs", flavor="h200x2")
+    assert HOPPER_IMAGE in grpo_cmd
+    assert "WHITECIRCLE_API_KEY" in grpo_cmd
+    assert "torchrun --nproc_per_node=2" in grpo_cmd[-1]
+
+    eval_cmd = build_hf_jobs_command(stage="eval-client", bucket="badoot/halo-zt-runs")
+    assert "cpu-upgrade" in eval_cmd
+    assert "--env_type zero_trust_tools" in eval_cmd[-1]
+    assert "--num_samples 3" in eval_cmd[-1]
+
+    with pytest.raises(ValueError, match="adapter-dir"):
+        build_hf_jobs_command(stage="merge", bucket="badoot/halo-zt-runs")
+
+    # Verify all YAML configs use public Apache-2.0 datasets and wired White Circle UUIDs.
+    cfg_dir = REPO_ROOT / "projects/zero_trust_agent/configs"
+    for name in (
+        "sft_gemma4_26b_a4b_lora.yaml",
+        "smpo_gemma4_26b_a4b_lora.yaml",
+        "offline_grpo_gemma4_26b_a4b_whitecircle.yaml",
+        "grpo_gemma4_26b_a4b_whitecircle.yaml",
+    ):
+        cfg = yaml.safe_load((cfg_dir / name).read_text(encoding="utf-8"))
+        assert "ztd-gemma4" not in str(cfg["dataset"]), f"{name} must not point to private commercial dataset"
+        assert "zero-trust-gemma4" in str(cfg["dataset"])
+
+    grpo_cfg = yaml.safe_load((cfg_dir / "grpo_gemma4_26b_a4b_whitecircle.yaml").read_text(encoding="utf-8"))
+    wc_terms = [r for r in grpo_cfg["rewards"] if r["source"] == "whitecircle"]
+    assert len(wc_terms) == 3
+    for term in wc_terms:
+        assert term["environment_id"] == WHITECIRCLE_ENV_ID
+        assert len(term["policies"]) >= 1
+        assert "REPLACE_WITH" not in str(term)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
