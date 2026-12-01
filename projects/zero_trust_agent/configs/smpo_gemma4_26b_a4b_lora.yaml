@@ -1,0 +1,61 @@
+# Stage 1.5 SMPO — Reference-free preference optimization on ZTD PASS vs. breach/FAIL pairs.
+# Launch on 1-2x B200/H200 (initialize model_name_or_path from merged Stage 1 SFT checkpoint):
+#   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/preference/smpo.py \
+#     projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora.yaml
+
+# --- Model ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+chat_template: jinja-templates/gemma4/gemma4-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: sdpa
+moe_balancing: none
+expert_parallel_size: 1
+
+# --- Dataset (already ships explicit train.jsonl + validation.jsonl; do not set test_size) ---
+dataset: Badoot/ztd-gemma4-smpo
+tools_field: tools
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+
+# --- SMPO Hyperparameters ---
+beta: 1.0
+target_margin: 0.4
+initial_margin: 0.2
+chosen_sft_ratio: 0.75
+loss_type: smooth_lower_bound
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 2
+gradient_accumulation_steps: 8
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+max_length: 6144
+max_prompt_length: 2048
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/gemma4-26b-a4b-zt-smpo-lora
+save_steps: 50
+eval_strategy: steps
+eval_steps: 25
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: []
+dataloader_num_workers: 2
