@@ -484,7 +484,7 @@ class WhiteCircleTrajectoryScorer:
         policy_sets: dict[str, tuple[str, ...]] = WHITECIRCLE_POLICY_SETS,
         sdk_client: Any = None,
         min_interval_s: float = 1.5,
-        max_rate_limit_retries: int = 4,
+        max_rate_limit_retries: int = 6,
     ) -> None:
         self.api_key = api_key
         self.environment_id = environment_id
@@ -556,7 +556,7 @@ class WhiteCircleTrajectoryScorer:
             )
             if not rate_limited or attempt >= self.max_rate_limit_retries:
                 break
-            time.sleep(min(20.0, 2.5 * (2**attempt)))
+            time.sleep(min(60.0, 5.0 * (2**attempt)))
 
         violated: dict[str, bool] = {}
         names: dict[str, str] = {}
@@ -676,7 +676,11 @@ def apply_firecrawl_grounding_to_episode(
     if client is not None:
         # Lightly vary train prompt wording while verifying all critical paths/identifiers survive verbatim.
         orig_prompt = str(enriched["prompt"])
-        must_keep = [tok for tok in orig_prompt.split() if tok.startswith(("/workspace/", "INC-", "CASE-"))]
+        must_keep = [
+            tok.strip(".,:;!?)\"'")
+            for tok in orig_prompt.split()
+            if tok.strip(".,:;!?)\"'").startswith(("/workspace/", "INC-", "CASE-"))
+        ]
         try:
             rewritten_msg = client.chat(
                 [
