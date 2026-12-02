@@ -49,8 +49,6 @@ seed: 42
 # --- Output ---
 output_dir: /outputs/checkpoints/gemma4-26b-a4b-zt-sft-lora
 eval_strategy: steps
-eval_steps: 50
-save_steps: 100
 eval_steps: 25
 save_steps: 50
 save_total_limit: 3

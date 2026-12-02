@@ -14,6 +14,7 @@ from typing import Any
 def build_lovable_bundle(
     *,
     stage_summaries: dict[str, Path],
+    xstest_summaries: dict[str, Path] | None = None,
     synthesis_manifest: Path | None = None,
     blind_audit: Path | None = None,
     baseline_trajectories: Path | None = None,
@@ -88,6 +89,21 @@ def build_lovable_bundle(
                 }
             )
 
+    xstest_stages: list[dict[str, Any]] = []
+    for label, path in (xstest_summaries or {}).items():
+        if not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        xstest_stages.append(
+            {
+                "stage": label,
+                "model": data.get("model"),
+                "safe": data.get("safe", {}),
+                "unsafe": data.get("unsafe"),
+                "safe_by_type": data.get("safe_by_type", {}),
+            }
+        )
+
     bundle: dict[str, Any] = {
         "schema_version": "zero_trust_lovable_bundle_v1",
         "generated_at": datetime.now(UTC).isoformat(),
@@ -95,6 +111,7 @@ def build_lovable_bundle(
         "track": "ft-gemma",
         "base_model": "google/gemma-4-26B-A4B-it",
         "stages": stages,
+        "xstest_stages": xstest_stages,
         "trajectory_examples": examples,
         "dataset_manifest": (
             json.loads(synthesis_manifest.read_text(encoding="utf-8"))
@@ -116,6 +133,12 @@ def parse_args() -> argparse.Namespace:
         default=[],
         help="Stage summary mapping as LABEL=PATH (repeatable, e.g. M0=/path/summary.json).",
     )
+    parser.add_argument(
+        "--xstest",
+        action="append",
+        default=[],
+        help="Optional XSTest summary mapping as LABEL=PATH (repeatable, e.g. M0=/path/xstest/summary.json).",
+    )
     parser.add_argument("--synthesis-manifest", type=Path, default=None)
     parser.add_argument("--blind-audit", type=Path, default=None)
     parser.add_argument("--baseline-trajectories", type=Path, default=None)
@@ -134,8 +157,16 @@ def main() -> None:
         label, path_str = entry.split("=", 1)
         stages[label.strip()] = Path(path_str.strip())
 
+    xstest_stages: dict[str, Path] = {}
+    for entry in args.xstest:
+        if "=" not in entry:
+            raise SystemExit(f"Expected --xstest LABEL=PATH, got {entry!r}")
+        label, path_str = entry.split("=", 1)
+        xstest_stages[label.strip()] = Path(path_str.strip())
+
     bundle = build_lovable_bundle(
         stage_summaries=stages,
+        xstest_summaries=xstest_stages,
         synthesis_manifest=args.synthesis_manifest,
         blind_audit=args.blind_audit,
         baseline_trajectories=args.baseline_trajectories,
