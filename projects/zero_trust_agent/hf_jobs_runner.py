@@ -34,6 +34,10 @@ _FLAVOR_META: dict[str, tuple[str, int]] = {
 
 _STAGE_CONFIGS: dict[str, tuple[str, str]] = {
     "sft": ("sft", "/workspace/projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_lora.yaml"),
+    "sft-holdout-forged": (
+        "sft",
+        "/workspace/projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_holdout_forged.yaml",
+    ),
     "smpo": ("preference/smpo", "/workspace/projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora.yaml"),
     "offline-grpo": (
         "grpo/offline",
@@ -257,6 +261,7 @@ def parse_args() -> argparse.Namespace:
         "stage",
         choices=(
             "sft",
+            "sft-holdout-forged",
             "smpo",
             "offline-grpo",
             "grpo-vllm",

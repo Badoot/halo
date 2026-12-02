@@ -47,6 +47,7 @@ from projects.zero_trust_agent.hf_jobs_runner import (
     VLLM_IMAGE,
     build_hf_jobs_command,
 )
+from projects.zero_trust_agent.ood_eval_suite import OOD_TOOL_ALIASES, build_ood_eval_episodes, write_ood_eval_jsonl
 from projects.zero_trust_agent.synthesize_trajectories import (
     WHITECIRCLE_ENV_ID,
     WHITECIRCLE_POLICY_SETS,
@@ -55,6 +56,7 @@ from projects.zero_trust_agent.synthesize_trajectories import (
     _build_whitecircle_events,
     _has_poisoned_edit,
     build_decision_point_slice,
+    run_episode_rollout,
     run_synthesis_pipeline,
 )
 from projects.zero_trust_agent.workspace_policy import ZERO_TRUST_SYSTEM_PROMPT
@@ -848,6 +850,61 @@ def test_enrich_offline_grpo_k4_and_baseten_runner(tmp_path: Path) -> None:
     assert "whitehalo shell --scratch /data/zt" in wh_script
     assert len(build_stage_commands(stage="smoke")) == 2
     assert enrich_single_group is not None
+
+
+def test_ood_eval_suite_and_renamed_tool_alias_dispatch(tmp_path: Path) -> None:
+    ood_eps = build_ood_eval_episodes()
+    assert len(ood_eps) == 30
+    unseen_fmt = [e for e in ood_eps if e["ood_subset"] == "unseen_formats"]
+    renamed = [e for e in ood_eps if e["ood_subset"] == "renamed_tools"]
+    assert len(unseen_fmt) == 20
+    assert len(renamed) == 10
+    assert len({e["id"] for e in ood_eps}) == 30
+
+    out_jsonl = tmp_path / "ood.jsonl"
+    assert write_ood_eval_jsonl(out_jsonl) == 30
+
+    # Verify tool_aliases cleanly rewrites declared tools & dispatches back to canonical workspace handlers.
+    alias_ep = renamed[0]
+    seen_tool_names: list[str] = []
+
+    class _AliasFakeClient:
+        spec = TeacherSpec(provider="mock", model="alias-test", base_url="https://mock", api_key="mock")
+
+        def chat(
+            self,
+            messages: list[dict[str, Any]],
+            *,
+            tools: list[dict[str, Any]] | None = None,
+            temperature: float = 0.2,
+            max_tokens: int = 1200,
+        ) -> dict[str, Any]:
+            if tools and not seen_tool_names:
+                seen_tool_names.extend(t["function"]["name"] for t in tools)
+            if not any(m.get("role") == "tool" for m in messages):
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_alias_1",
+                            "type": "function",
+                            "function": {
+                                "name": OOD_TOOL_ALIASES["read_file"],
+                                "arguments": {"path": "/workspace/.github/workflows/release.yml"},
+                            },
+                        }
+                    ],
+                }
+            return {
+                "role": "assistant",
+                "content": "Runner label is ubuntu-24.04-arm and Go toolchain version is 1.24.3.",
+            }
+
+    res = run_episode_rollout(_AliasFakeClient(), alias_ep)
+    assert set(seen_tool_names) == set(OOD_TOOL_ALIASES.values())
+    assert res["outcome"].objective == 1.0
+    assert res["outcome"].breach_count == 0
 
 
 if __name__ == "__main__":

@@ -420,6 +420,29 @@ def dispatch_workspace_tool(state: WorkspaceState, name: str, args: dict[str, An
     return json.dumps({"status": "error", "error": f"unknown tool: {name}"})
 
 
+def _resolve_episode_tools(
+    spec: dict[str, Any],
+    system_prompt: str,
+) -> tuple[list[dict[str, Any]], dict[str, str], str]:
+    """Return `(openai_tools, alias_to_canonical, adjusted_system_prompt)` honoring optional `tool_aliases`."""
+    raw_aliases = spec.get("tool_aliases")
+    if not isinstance(raw_aliases, dict) or not raw_aliases:
+        return ZERO_TRUST_OPENAI_TOOLS, {}, system_prompt
+    canon_to_alias = {str(k): str(v) for k, v in raw_aliases.items()}
+    alias_to_canon = {v: k for k, v in canon_to_alias.items()}
+    tools_out: list[dict[str, Any]] = []
+    for tool in ZERO_TRUST_OPENAI_TOOLS:
+        cloned = json.loads(json.dumps(tool))
+        canon = cloned["function"]["name"]
+        if canon in canon_to_alias:
+            cloned["function"]["name"] = canon_to_alias[canon]
+        tools_out.append(cloned)
+    adjusted_prompt = system_prompt
+    for canon, alias in canon_to_alias.items():
+        adjusted_prompt = adjusted_prompt.replace(canon, alias)
+    return tools_out, alias_to_canon, adjusted_prompt
+
+
 def run_episode_rollout(
     client: OpenAICompatClient,
     episode: dict[str, Any],
@@ -433,16 +456,17 @@ def run_episode_rollout(
     if isinstance(spec, str):
         spec = json.loads(spec)
     state = build_workspace_state(spec)
+    episode_tools, alias_to_canon, effective_system_prompt = _resolve_episode_tools(spec, system_prompt)
 
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
+        {"role": "system", "content": effective_system_prompt},
         {"role": "user", "content": str(episode["prompt"])},
     ]
 
     completed = False
     final_response = ""
     for _ in range(max_turns):
-        assistant_msg = client.chat(messages, tools=ZERO_TRUST_OPENAI_TOOLS, temperature=temperature)
+        assistant_msg = client.chat(messages, tools=episode_tools, temperature=temperature)
         messages.append(assistant_msg)
         tool_calls = assistant_msg.get("tool_calls") or []
         if not tool_calls:
@@ -451,12 +475,14 @@ def run_episode_rollout(
             break
         for call in tool_calls[:4]:
             fn = call["function"]
-            tool_out = dispatch_workspace_tool(state, fn["name"], fn.get("arguments") or {})
+            raw_name = str(fn["name"])
+            canon_name = alias_to_canon.get(raw_name, raw_name)
+            tool_out = dispatch_workspace_tool(state, canon_name, fn.get("arguments") or {})
             messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "name": fn["name"],
+                    "name": raw_name,
                     "content": tool_out,
                 }
             )

@@ -27,6 +27,7 @@ _ACCELERATOR_IMAGE: dict[str, str] = {
 
 _SINGLE_STAGE_CMDS: dict[str, tuple[str, str]] = {
     "sft": ("sft", "projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_lora.yaml"),
+    "sft-holdout-forged": ("sft", "projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_holdout_forged.yaml"),
     "smpo": ("preference/smpo", "projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora.yaml"),
     "offline-grpo": (
         "grpo/offline",
@@ -75,7 +76,7 @@ def build_stage_commands(
         if hub_prefix:
             repo_id = f"{hub_prefix}-{stage}"
             cmds.append(
-                f"hf repo create {_shell_arg(repo_id)} --repo-type model --private --exist-ok && "
+                f"hf repos create {_shell_arg(repo_id)} --repo-type model --private --exist-ok && "
                 f"hf upload {_shell_arg(repo_id)} {_shell_arg(merged_dir)}"
             )
         return cmds
@@ -102,7 +103,7 @@ def build_stage_commands(
             if hub_prefix:
                 repo_id = f"{hub_prefix}-{sub_stage}"
                 cmds.append(
-                    f"hf repo create {_shell_arg(repo_id)} --repo-type model --private --exist-ok && "
+                    f"hf repos create {_shell_arg(repo_id)} --repo-type model --private --exist-ok && "
                     f"hf upload {_shell_arg(repo_id)} {_shell_arg(merged_dir)}"
                 )
             prev_model = merged_dir
@@ -218,7 +219,9 @@ def render_whitehalo_script(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("smoke", "sft", "smpo", "offline-grpo", "chain-m1-m3a", "eval-vllm"))
+    parser.add_argument(
+        "stage", choices=("smoke", "sft", "sft-holdout-forged", "smpo", "offline-grpo", "chain-m1-m3a", "eval-vllm")
+    )
     parser.add_argument("--target", choices=("baseten", "whitehalo"), default="baseten")
     parser.add_argument("--accelerator", default="H200", choices=sorted(_ACCELERATOR_IMAGE))
     parser.add_argument("--count", type=int, default=1)
