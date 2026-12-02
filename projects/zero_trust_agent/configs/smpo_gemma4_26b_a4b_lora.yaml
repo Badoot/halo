@@ -12,7 +12,7 @@ moe_balancing: none
 expert_parallel_size: 1
 
 # --- Dataset (public Apache-2.0 split; ships train.jsonl + validation.jsonl; do not set test_size) ---
-dataset: Badoot/zero-trust-gemma4-smpo
+dataset: badoot/zero-trust-gemma4-smpo
 tools_field: tools
 
 # --- LoRA ---

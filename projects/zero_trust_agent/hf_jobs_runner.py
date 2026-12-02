@@ -63,7 +63,7 @@ def build_hf_jobs_command(
     output_subdir: str | None = None,
     hub_model_id: str | None = None,
     adapter_dir: str | None = None,
-    dataset: str = "Badoot/zero-trust-gemma4-rl",
+    dataset: str = "badoot/zero-trust-gemma4-rl",
     network_group: str = "halo-zt-grpo",
     network_alias: str = "vllm",
     num_samples: int = 3,
@@ -246,7 +246,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-subdir", default=None)
     parser.add_argument("--hub-model-id", default=None)
     parser.add_argument("--adapter-dir", default=None, help="Adapter path inside /outputs for merge stage.")
-    parser.add_argument("--dataset", default="Badoot/zero-trust-gemma4-rl")
+    parser.add_argument("--dataset", default="badoot/zero-trust-gemma4-rl")
     parser.add_argument("--network-group", default="halo-zt-grpo")
     parser.add_argument("--network-alias", default="vllm")
     parser.add_argument("--num-samples", type=int, default=3)

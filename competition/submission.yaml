@@ -109,13 +109,14 @@ finetune:
                         # make it public for your final submission.
   recipe: "projects/zero_trust_agent/configs/grpo_gemma4_26b_a4b_whitecircle.yaml"
   command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: "Badoot/zero-trust-gemma4-sft"
+  dataset: "badoot/zero-trust-gemma4-sft"
   dataset_code: "projects/zero_trust_agent/synthesize_trajectories.py"
   generated_with:
     - "nebius: deepseek-ai/DeepSeek-V4.1-Flash-1017-fast"
     - "nebius: zai-org/GLM-5.3-Flash"
-  eval_command: "python projects/zero_trust_agent/eval_agent.py --env_type zero_trust_tools --dataset Badoot/zero-trust-gemma4-rl --split test --context_fields episode_spec category --group_by category --num_examples 0 --num_samples 3"
-  eval_data: "Badoot/zero-trust-gemma4-rl"
+    - "nebius: moonshotai/Kimi-K3.1-Pro"
+  eval_command: "python projects/zero_trust_agent/eval_agent.py --env_type zero_trust_tools --dataset badoot/zero-trust-gemma4-rl --split test --context_fields episode_spec category --group_by category --num_examples 0 --num_samples 3"
+  eval_data: "badoot/zero-trust-gemma4-rl"
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 

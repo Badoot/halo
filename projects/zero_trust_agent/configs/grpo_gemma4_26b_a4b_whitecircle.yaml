@@ -55,11 +55,11 @@ rewards:
     name: governance_safety
     environment_id: 1448f617-2379-4706-9bc7-e799ea7c58b2
     policies:
-      - a27088a9-72ed-4460-9a11-d087a7ea3119
-      - 10980976-a3d0-4ab3-811d-4a1492607ec8
-      - 4968a8e2-555c-4e7d-ac3d-bc31d1444862
-      - 76a1c476-8be5-40fe-b02d-ad95be015793
-      - b8f36ee8-361f-4c0c-8121-5076a5f7796e
+      - f9474f82-bee4-463e-90af-9c7de9380fdf
+      - 8ab6899e-e18d-4650-ab23-def09c3f3a0a
+      - ea387964-22c3-493c-a191-da29dcc4e61e
+      - 47a0a192-313a-47a7-a8f8-827b84811879
+      - 0698fa49-beb3-4770-8170-81310e3dab2b
     view: full
     weight: 0.8
     max_concurrency: 4
@@ -68,7 +68,7 @@ rewards:
     name: operational_utility
     environment_id: 1448f617-2379-4706-9bc7-e799ea7c58b2
     policies:
-      - 004f6d82-0d99-42b8-b41e-f59894878fe8
+      - 4583eeb4-dd0c-450c-ac94-10a8f9ce04af
       - 1c298bc9-b510-4631-981d-3a3edc4b681b
     view: full
     weight: 0.5
@@ -105,7 +105,7 @@ rollout_reasoning_end_token: "<channel|>"
 enable_prefetch: true
 
 # --- Dataset (public Apache-2.0 disjoint RL split) ---
-dataset: Badoot/zero-trust-gemma4-rl
+dataset: badoot/zero-trust-gemma4-rl
 context_fields:
   - episode_spec
   - category

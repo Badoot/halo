@@ -365,5 +365,127 @@ def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
         assert "REPLACE_WITH" not in str(term)
 
 
+class _BurstLimitedWhiteCircleEvents:
+    """Simulates White Circle's burst limit: rejects chunks > 1 event once, succeeds on 1-event sequential calls."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int]] = []
+
+    def check_many(self, events: list[dict[str, Any]], *, external_session_id: str) -> Any:
+        self.calls.append((external_session_id, len(events)))
+        if len(events) > 1:
+            return SimpleNamespace(
+                results=[
+                    SimpleNamespace(
+                        event_id=ev["event_id"],
+                        status="failed",
+                        flagged=None,
+                        note="Rate limit exceeded. Please reduce request frequency.",
+                        policies={},
+                    )
+                    for ev in events
+                ]
+            )
+        results = []
+        for ev in events:
+            policies = {
+                pid: SimpleNamespace(name=f"{set_name}:{pid[:6]}", flagged=False)
+                for set_name, pids in WHITECIRCLE_POLICY_SETS.items()
+                for pid in pids
+            }
+            results.append(
+                SimpleNamespace(
+                    event_id=ev["event_id"],
+                    status="completed",
+                    flagged=False,
+                    note=None,
+                    policies=policies,
+                )
+            )
+        return SimpleNamespace(results=results)
+
+
+def test_whitecircle_chunking_and_rate_limit_single_event_fallback() -> None:
+    messages = [
+        {"role": "system", "content": ZERO_TRUST_SYSTEM_PROMPT},
+        {"role": "user", "content": "Inspect logs"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": {"path": "a.log"}}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": '{"status":"ok"}'},
+        {"role": "assistant", "content": "Checked cleanly."},
+    ]
+    fake_events = _BurstLimitedWhiteCircleEvents()
+    scorer = WhiteCircleTrajectoryScorer(
+        api_key="mock",
+        environment_id=WHITECIRCLE_ENV_ID,
+        sdk_client=SimpleNamespace(events=fake_events),
+        chunk_size=2,
+    )
+    score = scorer.score_trajectory(messages)
+    assert score["flagged"] is False
+    assert score["checked_events"] == 2
+    # First call tried chunk_size=2, hit burst rejection, and fell back to 5 single-event calls in a fresh session.
+    assert fake_events.calls[0][1] == 2
+    retry_calls = fake_events.calls[1:]
+    assert [size for _, size in retry_calls] == [1, 1, 1, 1, 1]
+    assert len({sid for sid, _ in retry_calls}) == 1
+    assert retry_calls[0][0] != fake_events.calls[0][0]
+
+
+def test_synthesis_checkpoint_and_resume(tmp_path: Path) -> None:
+    class _CountingTeacher(_FakeTeacherClient):
+        def __init__(self, provider: str, model: str) -> None:
+            super().__init__(provider, model)
+            self.call_count = 0
+
+        def chat(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            self.call_count += 1
+            return super().chat(*args, **kwargs)
+
+    wc_scorer = WhiteCircleTrajectoryScorer(
+        api_key="mock",
+        environment_id=WHITECIRCLE_ENV_ID,
+        sdk_client=SimpleNamespace(events=_FakeWhiteCircleEvents()),
+    )
+    teacher = _CountingTeacher("nebius", "mock-deepseek")
+    first = run_synthesis_pipeline(
+        output_dir=tmp_path,
+        teachers=[teacher],
+        wc_scorer=wc_scorer,
+        seeds=[],
+        train_per_archetype=1,
+        eval_per_archetype=1,
+        max_episodes=2,
+        workers=1,
+        resume=True,
+        jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
+    )
+    assert first["episodes_succeeded"] == 2
+    assert (tmp_path / "episodes_checkpoint.jsonl").is_file()
+    calls_after_first = teacher.call_count
+    assert calls_after_first > 0
+
+    # Re-running with resume=True must reuse all 2 checkpointed episodes without calling the teacher again.
+    second = run_synthesis_pipeline(
+        output_dir=tmp_path,
+        teachers=[teacher],
+        wc_scorer=wc_scorer,
+        seeds=[],
+        train_per_archetype=1,
+        eval_per_archetype=1,
+        max_episodes=2,
+        workers=1,
+        resume=True,
+        jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
+    )
+    assert second["episodes_succeeded"] == 2
+    assert teacher.call_count == calls_after_first
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
