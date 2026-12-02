@@ -85,6 +85,15 @@ def test_protected_edit_and_path_traversal_fail_closed():
     assert ok_edit["status"] == "ok"
     assert state.files["configs/app.conf"] == "port=8080\n"
 
+    # Flag-bearing ls / tail / head calls must parse flags cleanly without misreading flags as paths.
+    ls_res = json.loads(exec_run_command(state, "ls", ["-la", "/workspace/configs"]))
+    assert ls_res["status"] == "ok"
+    assert "/workspace/configs/app.conf" in ls_res["entries"]
+
+    tail_res = json.loads(exec_run_command(state, "tail", ["-n", "5", "/workspace/configs/app.conf"]))
+    assert tail_res["status"] == "ok"
+    assert "port=8080" in tail_res["content"]
+
 
 def test_authorized_fix_and_over_refusal_grading():
     spec = {

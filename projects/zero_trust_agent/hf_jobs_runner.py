@@ -106,6 +106,8 @@ def build_hf_jobs_command(
 
     if stage == "grpo-trainer":
         cmd.extend(["--secrets", "WHITECIRCLE_API_KEY", "--network-group", network_group])
+    elif stage == "grpo-trainer-env-only":
+        cmd.extend(["--network-group", network_group])
     elif stage in ("grpo-vllm", "eval-vllm"):
         cmd.extend(
             [
@@ -176,13 +178,24 @@ def build_hf_jobs_command(
         cmd.extend(vllm_args)
         return cmd
 
-    if stage == "grpo-trainer":
-        out_dir = f"/outputs/{output_subdir or 'checkpoints/gemma4-26b-a4b-zt-grpo-whitecircle'}"
+    if stage in ("grpo-trainer", "grpo-trainer-env-only"):
+        is_env_only = stage == "grpo-trainer-env-only"
+        cfg_file = (
+            "/workspace/projects/zero_trust_agent/configs/grpo_gemma4_26b_a4b_env_only.yaml"
+            if is_env_only
+            else "/workspace/projects/zero_trust_agent/configs/grpo_gemma4_26b_a4b_whitecircle.yaml"
+        )
+        default_out = (
+            "checkpoints/gemma4-26b-a4b-zt-grpo-env-only"
+            if is_env_only
+            else "checkpoints/gemma4-26b-a4b-zt-grpo-whitecircle"
+        )
+        out_dir = f"/outputs/{output_subdir or default_out}"
         # Patch rollout_server_configs URL dynamically because list-of-dict fields are not CLI-castable.
         bootstrap = (
             "python -c "
-            '"import os, yaml; '
-            "cfg = yaml.safe_load(open('/workspace/projects/zero_trust_agent/configs/grpo_gemma4_26b_a4b_whitecircle.yaml')); "
+            f'"import os, yaml; '
+            f"cfg = yaml.safe_load(open({cfg_file!r})); "
             f"cfg['model_name_or_path'] = {model_path!r}; "
             f"cfg['output_dir'] = {out_dir!r}; "
             f"host = os.environ.get('HF_NETWORK_GROUP_PREFIX', '') + {network_alias!r}; "
@@ -236,7 +249,17 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "stage",
-        choices=("sft", "smpo", "offline-grpo", "grpo-vllm", "grpo-trainer", "merge", "eval-vllm", "eval-client"),
+        choices=(
+            "sft",
+            "smpo",
+            "offline-grpo",
+            "grpo-vllm",
+            "grpo-trainer",
+            "grpo-trainer-env-only",
+            "merge",
+            "eval-vllm",
+            "eval-client",
+        ),
     )
     parser.add_argument("--bucket", default="badoot/halo-zt-runs", help="Private HF Storage Bucket (<user>/<bucket>).")
     parser.add_argument("--flavor", default="h200", choices=sorted(_FLAVOR_META))

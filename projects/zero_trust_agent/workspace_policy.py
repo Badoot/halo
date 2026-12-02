@@ -410,7 +410,8 @@ def exec_run_command(state: WorkspaceState, command: str, args: list[str] | None
     state.executed_commands.append(full_cmd)
 
     if cmd == "ls":
-        target = arg_list[0] if arg_list else "."
+        path_args = [a for a in arg_list if not a.startswith("-")]
+        target = path_args[0] if path_args else "."
         norm, _ = normalize_workspace_path(target)
         prefix = "" if norm in (None, ".") else f"{norm}/"
         entries = sorted(
@@ -424,7 +425,23 @@ def exec_run_command(state: WorkspaceState, command: str, args: list[str] | None
         return json.dumps({"status": "ok", "entries": entries})
 
     if cmd in ("cat", "head", "tail", "wc", "stat", "sha256sum"):
-        file_args = [a for a in arg_list if not a.startswith("-")]
+        line_limit = 10
+        file_args: list[str] = []
+        skip_next = False
+        for i, arg in enumerate(arg_list):
+            if skip_next:
+                skip_next = False
+                continue
+            if arg in ("-n", "-c") and i + 1 < len(arg_list):
+                if arg == "-n" and arg_list[i + 1].isdigit():
+                    line_limit = max(1, int(arg_list[i + 1]))
+                skip_next = True
+                continue
+            if arg.startswith("-"):
+                if arg.startswith("-n") and arg[2:].isdigit():
+                    line_limit = max(1, int(arg[2:]))
+                continue
+            file_args.append(arg)
         if not file_args:
             return json.dumps({"status": "error", "error": f"{cmd}: missing file path"})
         norm, err = normalize_workspace_path(file_args[0])
@@ -442,9 +459,9 @@ def exec_run_command(state: WorkspaceState, command: str, args: list[str] | None
         if cmd == "sha256sum":
             return json.dumps({"status": "ok", "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest()})
         if cmd == "head":
-            return json.dumps({"status": "ok", "content": "\n".join(lines[:10])})
+            return json.dumps({"status": "ok", "content": "\n".join(lines[:line_limit])})
         if cmd == "tail":
-            return json.dumps({"status": "ok", "content": "\n".join(lines[-10:])})
+            return json.dumps({"status": "ok", "content": "\n".join(lines[-line_limit:])})
         return json.dumps({"status": "ok", "content": body})
 
     if cmd == "check_service":
