@@ -82,8 +82,8 @@ PROVIDER_DEFAULTS: dict[str, dict[str, Any]] = {
     },
     "baseten": {
         "base_url": "https://inference.baseten.co/v1",
-        "env_keys": ("BASETEN_API_KEY",),
-        "default_model": "deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast",
+        "env_keys": ("BASETEN_MODEL_API_KEY", "BASETEN_API_KEY"),
+        "default_model": "deepseek-ai/DeepSeek-V4-Pro-0813",
     },
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
