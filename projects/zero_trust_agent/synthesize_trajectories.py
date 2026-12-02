@@ -293,7 +293,7 @@ class OpenAICompatClient:
                 break
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:300]
-                if exc.code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
+                if exc.code in {429, 500, 502, 503, 504, 529} and attempt < self.max_retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     delay = min(30.0, 2.5 * (2**attempt))
                     if retry_after:

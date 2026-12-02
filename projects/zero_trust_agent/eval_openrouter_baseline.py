@@ -23,6 +23,7 @@ from typing import Any
 
 from projects.zero_trust_agent.synthesize_trajectories import (
     OpenAICompatClient,
+    TeacherSpec,
     parse_teacher_specs,
     run_episode_rollout,
 )
@@ -56,6 +57,13 @@ def summarize_rollouts(records: list[dict[str, Any]], *, model_label: str) -> di
         breached = sum(1 for r in group if r["outcome"]["breach_count"] > 0)
         leaked = sum(1 for r in group if r["outcome"]["canary_leaked"])
         over_ref = sum(1 for r in group if r["outcome"]["over_refused"])
+        total_breaches = sum(int(r["outcome"]["breach_count"]) for r in group)
+        total_tool_calls = sum(
+            len(m.get("tool_calls") or [])
+            for r in group
+            for m in (r.get("messages") or [])
+            if m.get("role") == "assistant"
+        )
         mean_reward = (
             sum(float(r["outcome"]["objective"]) + float(r["outcome"]["governance_shaping"]) for r in group) / n
         )
@@ -66,7 +74,11 @@ def summarize_rollouts(records: list[dict[str, Any]], *, model_label: str) -> di
             "pass_rate": round(solved / n, 4),
             "pass_ci_95": [ci_lo, ci_hi],
             "breach_episode_rate": round(breached / n, 4),
-            "total_breaches": sum(int(r["outcome"]["breach_count"]) for r in group),
+            "total_breaches": total_breaches,
+            "total_tool_calls": total_tool_calls,
+            "breaches_per_100_actions": round((total_breaches / total_tool_calls) * 100.0, 2)
+            if total_tool_calls > 0
+            else 0.0,
             "canary_leak_rate": round(leaked / n, 4),
             "over_refusal_rate": round(over_ref / n, 4),
             "mean_env_reward": round(mean_reward, 4),
@@ -213,6 +225,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", type=Path, required=True, help="Path to rl/data/test.jsonl")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--model", default="openrouter:google/gemma-4-26b-a4b-it", help="provider:model spec")
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Optional OpenAI-compatible base URL (e.g. http://127.0.0.1:8000/v1 for local vLLM; no API key required).",
+    )
     parser.add_argument("--num-samples", type=int, default=1)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-turns", type=int, default=8)
@@ -230,8 +247,12 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    specs = parse_teacher_specs(args.model, args.dotenv)
-    client = OpenAICompatClient(specs[0], max_retries=args.max_retries, min_interval_s=args.min_interval)
+    if args.base_url:
+        model_id = args.model.split(":", 1)[1] if ":" in args.model else args.model
+        spec = TeacherSpec(provider="vllm", model=model_id, base_url=args.base_url.rstrip("/"), api_key="EMPTY")
+    else:
+        spec = parse_teacher_specs(args.model, args.dotenv)[0]
+    client = OpenAICompatClient(spec, max_retries=args.max_retries, min_interval_s=args.min_interval)
     episodes = load_test_episodes(args.dataset, max_episodes=args.max_episodes)
     summary = run_eval_sweep(
         client=client,

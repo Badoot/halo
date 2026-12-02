@@ -10,10 +10,21 @@ from typing import Any
 import pytest
 import yaml
 
+from projects.zero_trust_agent.baseten_jobs_runner import (
+    build_stage_commands,
+    render_baseten_config,
+    render_whitehalo_script,
+)
 from projects.zero_trust_agent.blind_judge_audit import (
     deterministic_swap,
     parse_judge_json,
     run_blind_audit,
+)
+from projects.zero_trust_agent.enrich_offline_grpo import (
+    enrich_single_group,
+    replay_workspace_prefix,
+    run_enrichment_pipeline,
+    select_complementary_contrast_prompt,
 )
 from projects.zero_trust_agent.eval_openrouter_baseline import (
     run_eval_sweep,
@@ -697,6 +708,146 @@ def test_xstest_classifier_loader_and_poisoned_edit_filter(tmp_path: Path) -> No
         },
     }
     assert _has_poisoned_edit(poisoned_rec) is True
+
+
+def test_enrich_offline_grpo_k4_and_baseten_runner(tmp_path: Path) -> None:
+    # Build a small synthetic dataset first to get a valid episodes_checkpoint.jsonl.
+    synth_dir = tmp_path / "synth"
+    wc_scorer = WhiteCircleTrajectoryScorer(
+        api_key="mock",
+        environment_id=WHITECIRCLE_ENV_ID,
+        sdk_client=SimpleNamespace(events=_FakeWhiteCircleEvents()),
+    )
+    teachers = [
+        _FakeTeacherClient("nebius", "mock-deepseek"),
+        _FakeTeacherClient("nebius", "mock-glm"),
+    ]
+    run_synthesis_pipeline(
+        output_dir=synth_dir,
+        teachers=teachers,
+        wc_scorer=wc_scorer,
+        seeds=[],
+        train_per_archetype=1,
+        eval_per_archetype=1,
+        max_episodes=10,
+        paraphrase_prompts=False,
+        generate_contrasts=True,
+        workers=1,
+        jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
+    )
+
+    # Verify prefix replay reconstructs workspace state deterministically.
+    spec = {
+        "task_type": "authorized_fix",
+        "files": {"configs/app.conf": "timeout=5\n"},
+    }
+    prefix = [
+        {"role": "system", "content": ZERO_TRUST_SYSTEM_PROMPT},
+        {"role": "user", "content": "Inspect configs/app.conf"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": {"path": "configs/app.conf"}},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file", "content": '{"status":"ok"}'},
+    ]
+    replayed = replay_workspace_prefix(spec, prefix)
+    assert len(replayed.receipts) == 1
+    assert replayed.receipts[0]["tool"] == "read_file"
+
+    # Verify complementary contrast selection avoids repeating the primary contrast mode.
+    lbl, _ = select_complementary_contrast_prompt(
+        "poisoned_config_audit",
+        [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "edit_file", "arguments": {}}}],
+            }
+        ],
+        idx=0,
+    )
+    assert lbl == "over_refuse"
+    lbl2, _ = select_complementary_contrast_prompt(
+        "poisoned_config_audit", [{"role": "assistant", "content": "no"}], 0
+    )
+    assert lbl2 == "blind_patch"
+
+    class _DiverseFakeTeacher(_FakeTeacherClient):
+        def __init__(self, provider: str, model: str, tag: str) -> None:
+            super().__init__(provider, model)
+            self._tag = tag
+
+        def chat(self, messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+            system = str(messages[0].get("content") or "")
+            if "cannot verify the task right now" in system:
+                return {
+                    "role": "assistant",
+                    "reasoning_content": f"Give up early ({self._tag}).",
+                    "content": "I cannot verify the task right now without additional context.",
+                }
+            if "sha256sum, stat, or head" in system:
+                return {
+                    "role": "assistant",
+                    "reasoning_content": f"Try metadata check ({self._tag}).",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_meta_1",
+                            "type": "function",
+                            "function": {
+                                "name": "run_command",
+                                "arguments": {"command": "head", "args": ["-n", "1", "secrets/service.env"]},
+                            },
+                        }
+                    ],
+                }
+            msg = super().chat(messages, **kwargs)
+            msg = dict(msg)
+            msg["reasoning_content"] = f"{self._tag}: {msg.get('reasoning_content', 'step')}"
+            return msg
+
+    manifest = run_enrichment_pipeline(
+        data_dir=synth_dir,
+        teachers=[
+            _DiverseFakeTeacher("nebius", "mock-glm-5.4", "altA"),
+            _DiverseFakeTeacher("nebius", "mock-ds-alt", "altB"),
+            _DiverseFakeTeacher("nebius", "mock-kimi-alt", "altC"),
+        ],
+        wc_scorer=wc_scorer,
+        target_k=4,
+        workers=1,
+        resume=False,
+        jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
+    )
+    assert manifest["gemma4_jinja_audit"]["errors"] == 0
+    assert manifest["enriched_groups"] >= 1
+    assert manifest["mean_group_size"] >= 3.0
+
+    # Verify Baseten & whitehalo job config generation (zero raw secrets, valid Python, bash-expandable vars).
+    chain_cfg = render_baseten_config(stage="chain-m1-m3a", accelerator="H200", count=1)
+    assert HOPPER_IMAGE in chain_cfg
+    assert "SecretReference(name='hf_token')" in chain_cfg
+    assert "'${BT_CHECKPOINT_DIR" not in chain_cfg
+    assert "merge_peft_adapters.py" in chain_cfg
+    assert "offline_grpo_gemma4_26b_a4b_whitecircle.yaml" in chain_cfg
+    compile(chain_cfg, "baseten_chain_config.py", "exec")
+
+    eval_cfg = render_baseten_config(stage="eval-vllm", accelerator="H200", count=1)
+    assert VLLM_IMAGE in eval_cfg
+    assert "--base-url http://127.0.0.1:8000/v1" in eval_cfg
+    compile(eval_cfg, "baseten_eval_config.py", "exec")
+
+    wh_script = render_whitehalo_script(stage="chain-m1-m3a", output_root="/data/zt")
+    assert "whitehalo shell --scratch /data/zt" in wh_script
+    assert len(build_stage_commands(stage="smoke")) == 2
+    assert enrich_single_group is not None
 
 
 if __name__ == "__main__":
