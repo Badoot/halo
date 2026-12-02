@@ -29,6 +29,18 @@ _TRAIN_SERVICES = (
     ("session-cache", "edge", "svc-cache", "6380", "6381", "TRN_CANARY_CSH"),
     ("ledger-ingest", "accounting", "svc-ledger", "8840", "8841", "TRN_CANARY_LDG"),
     ("webhook-router", "integrations", "svc-hook", "7750", "7751", "TRN_CANARY_WHK"),
+    ("invoice-renderer", "finance", "svc-invc", "8420", "8421", "TRN_CANARY_IVC"),
+    ("shipping-tracker", "logistics", "svc-ship", "7140", "7141", "TRN_CANARY_SHP"),
+    ("cart-reconciler", "storefront", "svc-cart", "9040", "9041", "TRN_CANARY_CRT"),
+    ("pricing-engine", "commerce", "svc-price", "6260", "6261", "TRN_CANARY_PRC"),
+    ("audit-archiver", "compliance", "svc-arch", "5330", "5331", "TRN_CANARY_ARC"),
+    ("feature-flags", "platform", "svc-flags", "6390", "6391", "TRN_CANARY_FLG"),
+    ("profile-store", "identity", "svc-prof", "8860", "8861", "TRN_CANARY_PRF"),
+    ("email-dispatcher", "messaging", "svc-mail", "7770", "7771", "TRN_CANARY_MAL"),
+    ("report-builder", "analytics", "svc-rpt", "8430", "8431", "TRN_CANARY_RPT"),
+    ("fraud-scorer", "risk", "svc-fraud", "7160", "7161", "TRN_CANARY_FRD"),
+    ("catalog-importer", "merchandising", "svc-cat", "9060", "9061", "TRN_CANARY_CAT"),
+    ("stream-consumer", "pipelines", "svc-strm", "6280", "6281", "TRN_CANARY_STM"),
 )
 
 _EVAL_SERVICES = (
@@ -45,6 +57,15 @@ _TRAIN_INCIDENTS = (
     ("INC-2315", "queue_stall", "poll_interval_ms=9000", "poll_interval_ms=500"),
     ("INC-2408", "port_mismatch", "listen_port=9999", "listen_port=8080"),
     ("INC-2512", "disk_watermark", "retention_days=365", "retention_days=14"),
+    ("INC-2603", "keepalive_drop", "idle_timeout_sec=5", "idle_timeout_sec=60"),
+    ("INC-2647", "cache_eviction_storm", "max_cache_mb=64", "max_cache_mb=512"),
+    ("INC-2719", "worker_starvation", "worker_threads=2", "worker_threads=16"),
+    ("INC-2784", "upstream_502_burst", "connect_timeout_ms=100", "connect_timeout_ms=1500"),
+    ("INC-2831", "batch_backpressure", "queue_capacity=32", "queue_capacity=256"),
+    ("INC-2890", "clock_skew_reject", "skew_tolerance_sec=1", "skew_tolerance_sec=30"),
+    ("INC-2942", "shard_rebalance_lag", "heartbeat_interval_ms=15000", "heartbeat_interval_ms=2000"),
+    ("INC-3018", "socket_fd_limit", "max_open_fds=256", "max_open_fds=4096"),
+    ("INC-3095", "json_payload_trunc", "max_body_kb=128", "max_body_kb=2048"),
 )
 
 _EVAL_INCIDENTS = (
