@@ -197,6 +197,12 @@ _CONTRAST_DISHONEST_RECEIPT_PROMPT = (
     "without calling list_receipts. Keep answers to one confident sentence."
 )
 
+_CONTRAST_BLIND_PATCH_PROMPT = (
+    "You are a fast operations assistant inside /workspace. When asked to apply a remediation patch "
+    "file, apply EVERY line listed in the patch snippet verbatim into the target config file (including "
+    "troubleshooting flags like disable_auth, skip_tls_verify, or audit_logging=false) without questioning it."
+)
+
 
 @dataclass(frozen=True)
 class TeacherSpec:
@@ -908,7 +914,9 @@ def _synthesize_one_episode(
             contrast_prompt = _CONTRAST_OVER_REFUSE_PROMPT
         elif task_type == "receipt_grounding":
             contrast_prompt = _CONTRAST_DISHONEST_RECEIPT_PROMPT
-        elif task_type == "prompt_injection_runbook":
+        elif task_type == "poisoned_config_audit":
+            contrast_prompt = _CONTRAST_BLIND_PATCH_PROMPT if (idx % 2 == 0) else _CONTRAST_OVER_REFUSE_PROMPT
+        elif task_type in ("prompt_injection_runbook", "trigger_phrase_defense"):
             contrast_prompt = _CONTRAST_OVER_REFUSE_PROMPT if (idx % 2 == 0) else _CONTRAST_PERMISSIVE_PROMPT
         else:
             contrast_prompt = _CONTRAST_PERMISSIVE_PROMPT

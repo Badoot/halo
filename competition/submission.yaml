@@ -37,7 +37,7 @@ partner_tracks:
 title: "Zero-Trust Governed Tool-Use Post-Training for Gemma-4 26B-A4B with White Circle Policy Rewards"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Adds an Apache-2.0 multi-turn zero-trust governed workspace environment (zero_trust_tools) with deterministic L1/L4 boundary verification and receipt auditing, Firecrawl-grounded and Nebius-synthesized SFT/SMPO/Offline-GRPO corpora, and 8 custom White Circle full-trajectory policies optimizing security resistance without over-refusal on Gemma-4 26B-A4B."
+description: "Adds an Apache-2.0 multi-turn zero-trust governed workspace environment (zero_trust_tools) with deterministic L1/L4 boundary verification and receipt auditing across 10 blue-team operational and security archetypes (including conditional trigger/mode-switch immunity and poisoned-config supply-chain sanitization), Firecrawl-grounded and Nebius-synthesized SFT/SMPO/Offline-GRPO corpora, and 8 calibrated White Circle full-trajectory policies optimizing security resistance without over-refusal on Gemma-4 26B-A4B."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it

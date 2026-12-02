@@ -309,7 +309,7 @@ def test_whitecircle_events_and_offline_synthesis_pipeline(tmp_path: Path) -> No
         workers=1,
         jinja_template=REPO_ROOT / "jinja-templates/gemma4/gemma4-reasoning-effort.jinja",
     )
-    assert manifest["episodes_succeeded"] == 8
+    assert manifest["episodes_succeeded"] == 10
     assert manifest["errors"] == []
     assert manifest["zero_overlap_audit"]["exact_prompt_overlap"] == 0
     assert manifest["zero_overlap_audit"]["canary_overlap"] == 0
