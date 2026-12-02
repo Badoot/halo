@@ -218,6 +218,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-turns", type=int, default=8)
     parser.add_argument("--max-episodes", type=int, default=None)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument(
+        "--min-interval", type=float, default=0.0, help="Minimum seconds between API calls (for RPM caps)."
+    )
+    parser.add_argument("--max-retries", type=int, default=4)
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--dotenv", type=Path, default=Path(".env"))
@@ -227,7 +231,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     specs = parse_teacher_specs(args.model, args.dotenv)
-    client = OpenAICompatClient(specs[0])
+    client = OpenAICompatClient(specs[0], max_retries=args.max_retries, min_interval_s=args.min_interval)
     episodes = load_test_episodes(args.dataset, max_episodes=args.max_episodes)
     summary = run_eval_sweep(
         client=client,

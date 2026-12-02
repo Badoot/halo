@@ -12,6 +12,7 @@ private commercial datasets:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import random
@@ -227,10 +228,30 @@ class TeacherSpec:
 class OpenAICompatClient:
     """Pure-stdlib OpenAI-compatible chat-completions client with native tool-calling."""
 
-    def __init__(self, spec: TeacherSpec, *, timeout_s: float = 90.0, max_retries: int = 3) -> None:
+    def __init__(
+        self,
+        spec: TeacherSpec,
+        *,
+        timeout_s: float = 90.0,
+        max_retries: int = 3,
+        min_interval_s: float = 0.0,
+    ) -> None:
         self.spec = spec
         self.timeout_s = float(timeout_s)
         self.max_retries = max(0, int(max_retries))
+        self.min_interval_s = max(0.0, float(min_interval_s))
+        self._rate_lock = threading.Lock()
+        self._last_request_ts = 0.0
+
+    def _wait_rate_limit(self) -> None:
+        if self.min_interval_s <= 0.0:
+            return
+        with self._rate_lock:
+            now = time.monotonic()
+            wait = self.min_interval_s - (now - self._last_request_ts)
+            if wait > 0.0:
+                time.sleep(wait)
+            self._last_request_ts = time.monotonic()
 
     def chat(
         self,
@@ -254,6 +275,7 @@ class OpenAICompatClient:
         body = json.dumps(payload).encode("utf-8")
         data: dict[str, Any] | None = None
         for attempt in range(self.max_retries + 1):
+            self._wait_rate_limit()
             req = urllib.request.Request(
                 f"{self.spec.base_url.rstrip('/')}/chat/completions",
                 data=body,
@@ -272,7 +294,12 @@ class OpenAICompatClient:
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:300]
                 if exc.code in {429, 500, 502, 503, 504} and attempt < self.max_retries:
-                    time.sleep(min(20.0, 2.0 * (2**attempt)))
+                    retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                    delay = min(30.0, 2.5 * (2**attempt))
+                    if retry_after:
+                        with contextlib.suppress(ValueError):
+                            delay = max(delay, min(60.0, float(retry_after)))
+                    time.sleep(delay)
                     continue
                 raise RuntimeError(f"{self.spec.label} chat/completions HTTP {exc.code}: {detail}") from None
             except (urllib.error.URLError, TimeoutError) as exc:
