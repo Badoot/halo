@@ -6,7 +6,9 @@ import functools
 import inspect
 import logging
 import os
+import pickle
 import shutil
+import sys
 import types
 import uuid
 from collections.abc import Callable
@@ -132,6 +134,20 @@ def reject_self_capturing_fn(func: Callable, num_proc: int | None, operation: st
         )
 
 
+class _TokenizerCPickler(ForkingPickler):
+    """The pool's dill pickler, but a tokenizer goes through C ``pickle``: dill walks one in pure Python, seconds for a
+    large vocabulary, where C takes a fraction of a second. One C cannot pickle falls back to dill."""
+
+    def reducer_override(self, obj):
+        base = sys.modules.get("transformers.tokenization_utils_base")
+        if base is None or not isinstance(obj, base.PreTrainedTokenizerBase):
+            return NotImplemented
+        try:
+            return pickle.loads, (pickle.dumps(obj, pickle.HIGHEST_PROTOCOL),)
+        except (pickle.PicklingError, TypeError, AttributeError):
+            return NotImplemented
+
+
 def _load_map_callable(payload: bytes, cache_key: str) -> Callable:
     """The bare callable a :class:`_PickledOnceCallable` pickled; ``cache_key`` only enters the fingerprint."""
     return ForkingPickler.loads(payload)
@@ -153,7 +169,7 @@ class _PickledOnceCallable:
     def __reduce__(self):
         if self._payload is None:
             # The pickler the pool's task queue uses, so a worker rebuilds what a per-task pickle would carry.
-            self._payload = bytes(ForkingPickler.dumps(self._fn))
+            self._payload = bytes(_TokenizerCPickler.dumps(self._fn))
         return _load_map_callable, (self._payload, self._cache_key)
 
 

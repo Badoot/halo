@@ -5,38 +5,72 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-gemma
+- Model: google/gemma-4-26B-A4B-it
+- Category (optimization tracks): tokenization
+- Reference row (optimization tracks): gemma4-26b-a4b-tokenization-cpu16
+- Best-use tracks: none
+- Team lead: @Badoot
+- Branch of the public fork that holds the final code: opt-gemma-tokenize
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Multi-process dataset preparation lost time on every launch to two pieces of serial work. Removing them saves 6.3 s
+of the median launch's measured clock.
+
+The first was pickling the map callable with dill. Dill walks the transformers tokenizer in pure Python, which
+takes seconds for Gemma 4's vocabulary. `halo/data/pipeline/coordinated_map.py` now pickles the callable once with
+a `ForkingPickler` subclass. Its `reducer_override` sends a `PreTrainedTokenizerBase` through C `pickle`;
+everything else, and any tokenizer C `pickle` refuses, still goes through dill.
+
+The second was a row-by-row rejected-row filter that drops no rows on FineWeb-Edu.
+`halo/data/pipeline/rejected_rows.py` adds `count_rejected_rows`, which counts in Arrow exactly the rows
+`is_valid_example` would drop. `halo/data/preprocessed/tokenization.py` runs the filter only when that count is
+not 0.
+
+Output is byte-identical: `batch_digests` match on every repeat.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Tokenization on the HF Jobs h200 flavor, model google/gemma-4-26B-A4B-it, on the whole pinned FineWeb-Edu sample
+(HuggingFaceFW/fineweb-edu, sample-10BT):
+
+- Base: 3,724,333.2 text-tokens/s.
+- With this change: 4,819,433.3 text-tokens/s.
+- Speedup: 1.294× (+29.4%), outside noise.
+
+Conditions:
+
+- CPU only, 16 map workers on CPUs 0–15.
+- 3 interleaved repeats per side, after one discarded warm-up launch per side.
+- No seed: a tokenization row has none.
+- Checks passed on every repeat: inputs, batch_digests, cold_launches, whole_launch.
+
+Points:
+
+- whole sample: 3,724,333.2 → 4,819,433.3 text-tokens/s.
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-tokenization-cpu16
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+It needs 1 GPU slot and no GPU work: the row is CPU only. Measured on an H200 node. It takes about 3 minutes from
+an empty cache.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- **Where it helps:** only multi-process preparation (num_proc > 1).
+- **The pickling saving:** grows with vocabulary size, not dataset size.
+- **The filter skip:** pays off only when a split has no rejected rows. When a split has rejected rows, the Arrow
+  count adds one columnar pass over `input_ids` and `attention_mask` before the same filter runs.
+- **Fallback:** a tokenizer C `pickle` cannot handle falls back to dill at the old cost.
+- **Not tested:** image and video row pipelines, and tokenizers other than Gemma 4.
 
 ## Acknowledgment
 

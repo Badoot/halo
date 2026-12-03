@@ -3,6 +3,9 @@
 import logging
 from typing import Any
 
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 from datasets import Dataset, DatasetDict
 
 from halo.runtime.ranks import is_local_main_process
@@ -11,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 # The dropped share of a corpus past which the drop is a likely config bug, reported as a WARNING.
 _HIGH_REJECTION_WARN_FRACTION = 0.5
+
+# Rows per Arrow batch :func:`count_rejected_rows` reads.
+_COUNT_BATCH_ROWS = 4096
 
 
 def build_rejection_row(tokenizer=None, **tokenizer_kwargs) -> dict[str, list]:
@@ -61,6 +67,32 @@ def is_valid_example(row: dict[str, Any], filter_field: str = "input_ids") -> bo
         return False
     mask = row.get("attention_mask")
     return mask is None or any(mask)
+
+
+def _is_int_list(arrow_type: pa.DataType) -> bool:
+    return (pa.types.is_list(arrow_type) or pa.types.is_large_list(arrow_type)) and pa.types.is_integer(
+        arrow_type.value_type
+    )
+
+
+def count_rejected_rows(dataset: Dataset, filter_field: str = "input_ids") -> int | None:
+    """The rows :func:`is_valid_example` drops, counted in Arrow, which the row-by-row filter takes seconds to find;
+    ``None`` unless ``filter_field`` and any ``attention_mask`` are lists of integers."""
+    columns = [name for name in (filter_field, "attention_mask") if name in dataset.column_names]
+    if filter_field not in columns or not all(_is_int_list(dataset.data.schema.field(c).type) for c in columns):
+        return None
+    rejected = 0
+    for batch in dataset.with_format("arrow", columns=columns).iter(batch_size=_COUNT_BATCH_ROWS):
+        batch = batch.combine_chunks()
+        kept = pc.fill_null(pc.greater(pc.list_value_length(batch[filter_field]), 0), False).to_numpy()
+        if "attention_mask" in columns:
+            mask = batch["attention_mask"].chunk(0)
+            nonzero = np.cumsum(pc.fill_null(pc.not_equal(mask.values, 0), False).to_numpy(zero_copy_only=False))
+            nonzero = np.concatenate(([0], nonzero))
+            offsets = mask.offsets.to_numpy()
+            kept &= (nonzero[offsets[1:]] > nonzero[offsets[:-1]]) | mask.is_null().to_numpy(zero_copy_only=False)
+        rejected += len(kept) - int(kept.sum())
+    return rejected
 
 
 def dataset_total_size(dataset: Dataset | DatasetDict) -> int:

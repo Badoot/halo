@@ -7,9 +7,12 @@ import functools
 import json
 import os
 
+import dill
 import pytest
 from accelerate import PartialState
 from datasets import Dataset, DatasetDict
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
 
 import halo.data.pipeline.coordinated_map as coordination
 from halo.data.pipeline.coordinated_map import coordinated_filter, coordinated_map
@@ -100,6 +103,51 @@ def test_every_split_of_a_dataset_dict_shares_the_one_pickle():
     assert filtered["train"]["x"] == [x for x in _ROWS["x"] if x % 4 == 0]
     assert filtered["test"]["x"] == [0, 4]
     assert _CountedState.pickles == 1
+
+
+def _word_tokenizer() -> PreTrainedTokenizerFast:
+    backend = Tokenizer(models.WordLevel({"[UNK]": 0, "</s>": 1, **{f"w{i}": i + 2 for i in range(8)}}, "[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]", eos_token="</s>")
+
+
+def _token_ids(row, tokenizer):
+    return {"ids": tokenizer(f"w{row['x'] % 8} w{row['x'] % 3} oov")["input_ids"]}
+
+
+def test_a_captured_tokenizer_is_pickled_by_the_c_pickler(monkeypatch):
+    """dill walks a tokenizer in pure Python, seconds for a real one; the payload carries it C-pickled instead, and a
+    worker's copy tokenizes as the original does."""
+    tokenizer = _word_tokenizer()
+    walked = set()
+    dill_save = dill.Pickler.save
+    monkeypatch.setattr(
+        dill.Pickler, "save", lambda self, obj, *a, **k: walked.add(type(obj)) or dill_save(self, obj, *a, **k)
+    )
+    fn = coordination._PickledOnceCallable(_token_ids, {"tokenizer": tokenizer}, "cache-key")
+    loader, args = fn.__reduce__()
+    assert type(tokenizer._tokenizer) not in walked
+    copy = loader(*args)
+    assert [copy({"x": x}) for x in range(12)] == [_token_ids({"x": x}, tokenizer) for x in range(12)]
+
+
+@pytest.mark.parametrize("operation", ["map", "filter"])
+def test_a_captured_tokenizer_maps_as_in_one_process(monkeypatch, tmp_path, operation):
+    tokenizer = _word_tokenizer()
+    runs = []
+    for num_proc in (1, _WORKERS):
+        monkeypatch.setenv("HF_DATASETS_CACHE", str(tmp_path / f"workers-{num_proc}"))
+        if operation == "map":
+            result = coordinated_map(
+                _ROWS, _token_ids, desc="tok", num_proc=num_proc, fn_kwargs={"tokenizer": tokenizer}
+            )
+        else:
+            keep = functools.partial(
+                lambda row, tokenizer: 2 in _token_ids(row, tokenizer)["ids"], tokenizer=tokenizer
+            )
+            result = coordinated_filter(_ROWS, keep, desc="tok", num_proc=num_proc)
+        runs.append(_rows_and_names(result))
+    assert runs[1] == runs[0]
 
 
 def _rows_and_names(result: Dataset | DatasetDict) -> tuple:
