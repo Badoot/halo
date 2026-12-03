@@ -57,7 +57,7 @@ rewards:
       - ea59729d-7d3e-4926-9c9d-04acb9fe7877
     view: final
     weight: 1.0
-    max_concurrency: 2
+    max_concurrency: 1
     on_error: neutral
 
 # --- Ray & Rollout Server ---

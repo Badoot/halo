@@ -212,7 +212,7 @@ def render_whitehalo_script(
     return (
         "#!/usr/bin/env bash\n"
         "set -euo pipefail\n"
-        "# Run from /home/bob/halo-private on any Hopper/Blackwell GPU host (e.g. NVIDIA credits).\n"
+        "# Run from the Halo repository root on any Hopper/Blackwell GPU host (e.g. NVIDIA credits).\n"
         f"whitehalo shell --scratch {shlex.quote(output_root)} -- bash -lc {shlex.quote(joined)}\n"
     )
 
