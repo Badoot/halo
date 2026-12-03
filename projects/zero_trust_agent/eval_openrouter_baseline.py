@@ -307,6 +307,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional OpenAI-compatible base URL (e.g. http://127.0.0.1:8000/v1 for local vLLM; no API key required).",
     )
+    parser.add_argument("--api-key", default="EMPTY", help="API key for --base-url mode.")
     parser.add_argument("--num-samples", type=int, default=1)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-turns", type=int, default=8)
@@ -326,7 +327,7 @@ def main() -> None:
     args = parse_args()
     if args.base_url:
         model_id = args.model.split(":", 1)[1] if ":" in args.model else args.model
-        spec = TeacherSpec(provider="vllm", model=model_id, base_url=args.base_url.rstrip("/"), api_key="EMPTY")
+        spec = TeacherSpec(provider="vllm", model=model_id, base_url=args.base_url.rstrip("/"), api_key=args.api_key)
     else:
         spec = parse_teacher_specs(args.model, args.dotenv)[0]
     client = OpenAICompatClient(spec, max_retries=args.max_retries, min_interval_s=args.min_interval)

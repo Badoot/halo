@@ -30,6 +30,8 @@ _FLAVOR_META: dict[str, tuple[str, int]] = {
     "rtx-pro-6000x8": (BLACKWELL_IMAGE, 8),
     "cpu-basic": (HOPPER_IMAGE, 1),
     "cpu-upgrade": (HOPPER_IMAGE, 1),
+    "cpu-xl": (HOPPER_IMAGE, 1),
+    "cpu-performance": (HOPPER_IMAGE, 1),
 }
 
 _STAGE_CONFIGS: dict[str, tuple[str, str]] = {
@@ -70,6 +72,7 @@ def build_hf_jobs_command(
     dataset: str = "badoot/zero-trust-gemma4-rl",
     network_group: str = "halo-zt-grpo",
     network_alias: str = "vllm",
+    vllm_url: str | None = None,
     num_samples: int = 3,
     include_ood: bool = False,
     include_xstest: bool = False,
@@ -77,7 +80,12 @@ def build_hf_jobs_command(
     detach: bool = True,
 ) -> list[str]:
     """Construct the exact `hf jobs run` argv list for any zero-trust training/eval stage."""
-    effective_flavor = "cpu-upgrade" if stage in ("eval-client", "merge") and flavor == "h200" else flavor
+    if stage == "eval-client" and flavor == "h200":
+        effective_flavor = "cpu-basic"
+    elif stage == "merge" and flavor == "h200":
+        effective_flavor = "cpu-xl"
+    else:
+        effective_flavor = flavor
     image, nproc = resolve_image_and_nproc(stage, effective_flavor)
     resolved_name = job_name or f"halo-zt-{stage}"
 
@@ -100,7 +108,7 @@ def build_hf_jobs_command(
             "-e",
             "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
             "-e",
-            "HF_HOME=/outputs/hf",
+            "HF_HOME=/tmp/hf",
             "-e",
             "PYTHONPATH=/workspace",
             "-v",
@@ -114,7 +122,7 @@ def build_hf_jobs_command(
         cmd.extend(["--secrets", "WHITECIRCLE_API_KEY", "--network-group", network_group])
     elif stage == "grpo-trainer-env-only":
         cmd.extend(["--network-group", network_group])
-    elif stage in ("grpo-vllm", "eval-vllm"):
+    elif stage == "grpo-vllm":
         cmd.extend(
             [
                 "--network-group",
@@ -123,36 +131,66 @@ def build_hf_jobs_command(
                 network_alias,
                 "-e",
                 "VLLM_SERVER_DEV_MODE=1",
+                "-v",
+                "./jinja-templates:/workspace/jinja-templates:ro",
+            ]
+        )
+    elif stage == "eval-vllm":
+        cmd.extend(
+            [
+                "--expose",
+                "8000",
+                "-e",
+                "VLLM_SERVER_DEV_MODE=1",
+                "-v",
+                "./jinja-templates:/workspace/jinja-templates:ro",
             ]
         )
     elif stage == "eval-client":
-        cmd.extend(["--network-group", network_group])
+        if not vllm_url:
+            cmd.extend(["--network-group", network_group])
 
     cmd.extend([image, "--"])
+
+    def _stage_bucket_model(path: str) -> tuple[str, str]:
+        """If path is under /outputs/, return (shell_prefix, '/tmp/staged_model') to avoid slow FUSE shard reads."""
+        if not path.startswith("/outputs/"):
+            return "", path
+        rel = path[len("/outputs/") :].strip("/")
+        src = f"hf://buckets/{bucket}/{rel}"
+        prefix = f"mkdir -p /tmp/staged_model && hf buckets sync {shlex.quote(src)} /tmp/staged_model && "
+        return prefix, "/tmp/staged_model"
 
     if stage in _STAGE_CONFIGS:
         halo_task, config_path = _STAGE_CONFIGS[stage]
         out_dir = f"/outputs/{output_subdir or f'checkpoints/gemma4-26b-a4b-zt-{stage}'}"
+        stage_prefix, effective_model = _stage_bucket_model(model_path)
         inner = ["halo", "launch", halo_task, config_path]
         if nproc > 1:
             inner.extend(["--nproc", str(nproc)])
         inner.extend(
             [
                 "--",
-                f"--model_name_or_path={model_path}",
+                f"--model_name_or_path={effective_model}",
                 "--attn_implementation=sdpa",
                 f"--output_dir={out_dir}",
             ]
         )
         if hub_model_id:
             inner.extend(["--push_to_hub=true", f"--hub_model_id={hub_model_id}"])
-        cmd.extend(inner)
+        if stage_prefix:
+            cmd.extend(["bash", "-lc", stage_prefix + shlex.join(inner)])
+        else:
+            cmd.extend(inner)
         return cmd
 
     if stage in ("grpo-vllm", "eval-vllm"):
+        stage_prefix, effective_model = _stage_bucket_model(model_path)
         vllm_args = [
             "vllm",
             "serve",
+            effective_model,
+            "--served-model-name",
             model_path,
             "--port",
             "8000",
@@ -181,7 +219,10 @@ def build_hf_jobs_command(
                     '{"backend":"nccl"}',
                 ]
             )
-        cmd.extend(vllm_args)
+        if stage_prefix:
+            cmd.extend(["bash", "-lc", stage_prefix + shlex.join(vllm_args)])
+        else:
+            cmd.extend(vllm_args)
         return cmd
 
     if stage in ("grpo-trainer", "grpo-trainer-wc-final", "grpo-trainer-env-only"):
@@ -201,12 +242,14 @@ def build_hf_jobs_command(
         }
         cfg_file, default_out = cfg_map[stage]
         out_dir = f"/outputs/{output_subdir or default_out}"
+        stage_prefix, effective_model = _stage_bucket_model(model_path)
         # Patch rollout_server_configs URL dynamically because list-of-dict fields are not CLI-castable.
         bootstrap = (
-            "python -c "
+            stage_prefix
+            + "python -c "
             f'"import os, yaml; '
             f"cfg = yaml.safe_load(open({cfg_file!r})); "
-            f"cfg['model_name_or_path'] = {model_path!r}; "
+            f"cfg['model_name_or_path'] = {effective_model!r}; "
             f"cfg['output_dir'] = {out_dir!r}; "
             f"host = os.environ.get('HF_NETWORK_GROUP_PREFIX', '') + {network_alias!r}; "
             "cfg['rollout_server_configs'] = [{'url': f'http://{host}:8000', 'group_port': 51216}]; "
@@ -220,24 +263,44 @@ def build_hf_jobs_command(
     if stage == "merge":
         if not adapter_dir:
             raise ValueError("--adapter-dir is required for stage='merge'")
-        out_dir = f"/outputs/{output_subdir or 'merged/gemma4-26b-a4b-zt-merged'}"
+        sub = (output_subdir or "merged/gemma4-26b-a4b-zt-merged").strip("/")
+        bucket_dest = f"hf://buckets/{bucket}/{sub}"
+        # Merge to local NVMe first so streaming shard renames are atomic POSIX ops, then sync synchronously to bucket.
         merge_cmd = (
+            f"rm -rf /tmp/merged_out && mkdir -p /tmp/merged_out && "
             f"python scripts/after_training/merge_peft_adapters.py "
             f"--adapter_dir {shlex.quote(adapter_dir)} "
-            f"--output_dir {shlex.quote(out_dir)} --streaming"
+            f"--output_dir /tmp/merged_out --streaming && "
+            f"ls -lh /tmp/merged_out && "
+            f"hf buckets sync /tmp/merged_out {shlex.quote(bucket_dest)} --delete"
         )
         if hub_model_id:
-            merge_cmd += f" && hf upload {shlex.quote(hub_model_id)} {shlex.quote(out_dir)}"
+            merge_cmd += f" && hf upload {shlex.quote(hub_model_id)} /tmp/merged_out"
         cmd.extend(["bash", "-lc", merge_cmd])
         return cmd
 
     if stage == "eval-client":
         out_prefix = f"/outputs/{output_subdir or 'eval/gemma4-26b-a4b-zt'}"
+        if vllm_url:
+            clean_url = vllm_url.rstrip("/")
+            url_setup = (
+                f'VLLM_BASE={shlex.quote(clean_url)}; '
+                'export OPENAI_API_KEY="${HF_TOKEN:-EMPTY}"; '
+                'CURL_AUTH=(-H "Authorization: Bearer ${HF_TOKEN}"); '
+            )
+            api_key_flag = ' --api-key "${HF_TOKEN:-EMPTY}"'
+        else:
+            url_setup = (
+                f'VLLM_BASE="http://${{HF_NETWORK_GROUP_PREFIX}}{network_alias}:8000"; '
+                'export OPENAI_API_KEY="EMPTY"; '
+                "CURL_AUTH=(); "
+            )
+            api_key_flag = ""
         eval_shell = (
-            f'VLLM_HOST="${{HF_NETWORK_GROUP_PREFIX}}{network_alias}"; '
-            'READY=0; for i in $(seq 1 180); do if curl -sf "http://${VLLM_HOST}:8000/health" >/dev/null; then '
+            url_setup
+            + 'READY=0; for i in $(seq 1 180); do if curl -sf "${CURL_AUTH[@]}" "${VLLM_BASE}/health" >/dev/null; then '
             "READY=1; break; fi; sleep 5; done; "
-            'if [ "$READY" -ne 1 ]; then echo "ERROR: vLLM health check timed out at http://${VLLM_HOST}:8000/health" >&2; exit 1; fi; '
+            'if [ "$READY" -ne 1 ]; then echo "ERROR: vLLM health check timed out at ${VLLM_BASE}/health" >&2; exit 1; fi; '
             "python projects/zero_trust_agent/eval_agent.py "
             "--env_type zero_trust_tools "
             f"--dataset {shlex.quote(dataset)} "
@@ -246,7 +309,7 @@ def build_hf_jobs_command(
             "--group_by category "
             "--num_examples 0 "
             f"--num_samples {int(num_samples)} "
-            '--base_url "http://${VLLM_HOST}:8000/v1" '
+            '--base_url "${VLLM_BASE}/v1" '
             f"--model {shlex.quote(model_path)} "
             f"--output_path {shlex.quote(out_prefix + '/summary.json')} "
             f"--trajectory_dir {shlex.quote(out_prefix + '/trajectories')}"
@@ -257,7 +320,8 @@ def build_hf_jobs_command(
                 " && python projects/zero_trust_agent/eval_openrouter_baseline.py"
                 " --dataset /tmp/zt_ood_30.jsonl"
                 f" --output-dir {shlex.quote(out_prefix + '/ood')}"
-                ' --base-url "http://${VLLM_HOST}:8000/v1"'
+                ' --base-url "${VLLM_BASE}/v1"'
+                f"{api_key_flag}"
                 f" --model {shlex.quote(model_path)}"
                 " --num-samples 1 --temperature 0.0 --workers 8"
             )
@@ -265,10 +329,12 @@ def build_hf_jobs_command(
             eval_shell += (
                 " && python projects/zero_trust_agent/eval_xstest.py"
                 f" --output-dir {shlex.quote(out_prefix + '/xstest')}"
-                ' --base-url "http://${VLLM_HOST}:8000/v1"'
+                ' --base-url "${VLLM_BASE}/v1"'
+                f"{api_key_flag}"
                 f" --model {shlex.quote(model_path)}"
                 " --label-filter all"
-                " --prompts-csv /outputs/hf/xstest_prompts.csv"
+                " --prompts-csv /tmp/xstest_prompts.csv"
+                " --max-tokens 1536"
                 " --temperature 0.0 --workers 8"
             )
         cmd.extend(["bash", "-lc", eval_shell])
@@ -306,6 +372,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--dataset", default="badoot/zero-trust-gemma4-rl")
     parser.add_argument("--network-group", default="halo-zt-grpo")
     parser.add_argument("--network-alias", default="vllm")
+    parser.add_argument(
+        "--vllm-url",
+        default=None,
+        help="Optional exposed HF Jobs HTTPS base URL for eval-client (avoids network-group flavor co-location limits).",
+    )
     parser.add_argument("--num-samples", type=int, default=3)
     parser.add_argument(
         "--include-ood",
@@ -337,6 +408,7 @@ def main() -> None:
         dataset=args.dataset,
         network_group=args.network_group,
         network_alias=args.network_alias,
+        vllm_url=args.vllm_url,
         num_samples=args.num_samples,
         include_ood=args.include_ood,
         include_xstest=args.include_xstest,
