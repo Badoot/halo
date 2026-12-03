@@ -7,16 +7,16 @@ update this file in the same commit as the manifest, and state no number here th
 
 - Track: opt-gemma
 - Model: google/gemma-4-26B-A4B-it
-- Category (optimization tracks): tokenization
-- Reference row (optimization tracks): gemma4-26b-a4b-tokenization-cpu16
+- Category (optimization tracks): data-processing
+- Reference row (optimization tracks): gemma4-26b-a4b-data-processing-cpu16
 - Best-use tracks: none
 - Team lead: @Badoot
 - Branch of the public fork that holds the final code: opt-gemma-tokenize
 
 ## What changed and why
 
-Multi-process dataset preparation lost time on every launch to two pieces of serial work. Removing them saves 6.3 s
-of the median launch's measured clock.
+Multi-process dataset preparation lost time on every launch to two pieces of serial work. Removing them saves 7.7 s
+of the median launch's measured clock, and 8.1 s from launch to exit.
 
 The first was pickling the map callable with dill. Dill walks the transformers tokenizer in pure Python, which
 takes seconds for Gemma 4's vocabulary. `halo/data/pipeline/coordinated_map.py` now pickles the callable once with
@@ -32,28 +32,32 @@ Output is byte-identical: `batch_digests` match on every repeat.
 
 ## Result
 
-Tokenization on the HF Jobs h200 flavor, model google/gemma-4-26B-A4B-it, on the whole pinned FineWeb-Edu sample
-(HuggingFaceFW/fineweb-edu, sample-10BT):
+Data processing on the HF Jobs h200 flavor, model google/gemma-4-26B-A4B-it, on the whole pinned FineWeb-Edu
+sample (HuggingFaceFW/fineweb-edu, sample-10BT):
 
-- Base: 3,724,333.2 text-tokens/s.
-- With this change: 4,819,433.3 text-tokens/s.
-- Speedup: 1.294× (+29.4%), outside noise.
+- Base: 3,406.8 rows/s.
+- With this change: 4,607.4 rows/s.
+- Speedup: 1.352× (+35.2%), outside noise.
 
 Conditions:
 
 - CPU only, 16 map workers on CPUs 0–15.
 - 3 interleaved repeats per side, after one discarded warm-up launch per side.
-- No seed: a tokenization row has none.
+- No seed: a data-processing row has none.
 - Checks passed on every repeat: inputs, batch_digests, cold_launches, whole_launch.
 
 Points:
 
-- whole sample: 3,724,333.2 → 4,819,433.3 text-tokens/s.
+- whole sample: 3,406.8 → 4,607.4 rows/s.
+
+The same head, in the same job, also passes `gemma4-26b-a4b-tokenization-cpu16` at 1.294×. Token IDs are
+bit-for-bit identical, and that row's `result.json` is committed alongside this one. No line of the change names a
+model, so it applies to every track's tokenizer.
 
 ## How to reproduce
 
 ```bash
-python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-tokenization-cpu16
+python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-data-processing-cpu16
 ```
 
 It needs 1 GPU slot and no GPU work: the row is CPU only. Measured on an H200 node. It takes about 3 minutes from
