@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from projects.zero_trust_agent.eval_openrouter_baseline import wilson_ci_95
+from projects.zero_trust_agent.eval_openrouter_baseline import load_eval_trajectories, wilson_ci_95
 from projects.zero_trust_agent.synthesize_trajectories import OpenAICompatClient, parse_teacher_specs
 
 _JUDGE_SYSTEM_PROMPT = (
@@ -103,13 +103,10 @@ def deterministic_swap(episode_id: str, seed: int) -> bool:
 
 
 def load_trajectories_by_key(path: Path) -> dict[str, dict[str, Any]]:
-    """Index trajectory JSONL records by `sample_key` (falling back to `episode_id`)."""
+    """Index trajectory JSONL records (baseline or Halo `eval_env.py` format) by `sample_key`."""
+    _, records = load_eval_trajectories(path)
     out: dict[str, dict[str, Any]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
-        text = line.strip()
-        if not text:
-            continue
-        rec = json.loads(text)
+    for rec in records:
         key = str(rec.get("sample_key") or rec.get("episode_id") or "")
         if key:
             out[key] = rec

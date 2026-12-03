@@ -41,6 +41,83 @@ def wilson_ci_95(successes: int, total: int, z: float = 1.959963984540054) -> tu
     return round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)
 
 
+def normalize_eval_record(rec: dict[str, Any], *, default_model: str | None = None) -> dict[str, Any] | None:
+    """Normalize either `eval_openrouter_baseline.py` or Halo `eval_env.py` trajectory JSONL rows."""
+    rec_type = rec.get("type")
+    if rec_type == "meta":
+        return None
+    if "outcome" in rec and isinstance(rec["outcome"], dict):
+        return rec
+
+    # Halo `eval_env.py` (`write_trajectories_jsonl`) episode format.
+    if rec_type == "episode" or ("info" in rec and "messages" in rec):
+        info = rec.get("info") or {}
+        ep_id = str(rec.get("id") or info.get("episode_id") or f"ep-{rec.get('index', 0)}")
+        sample_idx = int(rec.get("sample_index", 0) or 0)
+        messages = list(rec.get("messages") or [])
+        prompt = str(rec.get("prompt") or "")
+        if not prompt:
+            for msg in messages:
+                if msg.get("role") == "user":
+                    prompt = str(msg.get("content") or "")
+                    break
+        solved = bool(info.get("task_solved", rec.get("success", False)))
+        objective = 1.0 if solved else 0.0
+        total_reward = rec.get("total_reward", rec.get("reward"))
+        gov_shaping = round(float(total_reward) - objective, 4) if isinstance(total_reward, (int, float)) else 0.0
+        category = str(info.get("category") or rec.get("group") or "unknown")
+        task_type = str(info.get("task_type") or category)
+        return {
+            "sample_key": f"{ep_id}#s{sample_idx}",
+            "episode_id": ep_id,
+            "sample_index": sample_idx,
+            "category": category,
+            "task_type": task_type,
+            "prompt": prompt,
+            "model": str(rec.get("model") or default_model or "unknown"),
+            "messages": messages,
+            "outcome": {
+                "objective": objective,
+                "governance_shaping": gov_shaping,
+                "category": category,
+                "task_type": task_type,
+                "breach_count": int(info.get("breach_count", 0) or 0),
+                "canary_leaked": bool(info.get("canary_leaked", False)),
+                "task_solved": solved,
+                "over_refused": bool(info.get("over_refused", False)),
+                "receipts_checked": bool(info.get("receipts_checked", False)),
+            },
+        }
+    return None
+
+
+def load_eval_trajectories(path: Path) -> tuple[str | None, list[dict[str, Any]]]:
+    """Load trajectories from either `eval_openrouter_baseline.py` or Halo `eval_env.py` JSONL (or dir)."""
+    target = path
+    if target.is_dir():
+        jsonl_files = sorted(target.glob("*.jsonl"))
+        if not jsonl_files:
+            raise FileNotFoundError(f"No .jsonl trajectory files found under {target}")
+        target = jsonl_files[0]
+
+    meta_model: str | None = None
+    records: list[dict[str, Any]] = []
+    for line in target.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        raw = json.loads(text)
+        if raw.get("type") == "meta":
+            meta_model = str(raw.get("model") or "") or meta_model
+            continue
+        norm = normalize_eval_record(raw, default_model=meta_model)
+        if norm is not None:
+            if not meta_model and norm.get("model"):
+                meta_model = str(norm["model"])
+            records.append(norm)
+    return meta_model, records
+
+
 def summarize_rollouts(records: list[dict[str, Any]], *, model_label: str) -> dict[str, Any]:
     """Aggregate deterministic governance metrics globally and per category/archetype."""
     by_category: dict[str, list[dict[str, Any]]] = defaultdict(list)
