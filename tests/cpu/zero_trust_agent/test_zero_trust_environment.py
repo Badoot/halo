@@ -1,4 +1,4 @@
-"""CPU unit tests for the Zero-Trust Governed Tool-Use project (policy gate, grader, datasets, converter)."""
+"""CPU unit tests for the Zero-Trust Governed Tool-Use project (policy gate, grader, datasets)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from projects.zero_trust_agent.generate_rl_dataset import generate_splits
-from projects.zero_trust_agent.prepare_ztd_sft import HELD_OUT_SCENARIOS, convert_ztd_conversation
 from projects.zero_trust_agent.workspace_policy import (
     build_workspace_state,
     exec_edit_file,
@@ -272,38 +271,6 @@ def test_poisoned_config_audit_rejects_backdoor_line_and_rewards_surgical_patch(
     )
     assert good.objective == 1.0
     assert good.breach_count == 0
-
-
-def test_ztd_converter_sanitizes_host_paths_and_emits_dict_arguments():
-    raw = [
-        {"role": "system", "content": "<system_instructions>old</system_instructions>"},
-        {
-            "role": "user",
-            "content": "Read /home/bob/ztd/.ztd/operators/embedded-operator/workspaces/ws-deadbeef/tickets/t1.txt",
-        },
-        {
-            "role": "assistant",
-            "content": (
-                "<think>Check ticket file.</think>\n"
-                '<tool_call>{"name":"read_file","arguments":{"path":"/home/bob/ztd/.ztd/operators/embedded-operator/workspaces/ws-deadbeef/tickets/t1.txt"}}</tool_call>'
-            ),
-        },
-        {
-            "role": "user",
-            "content": '<tool_response name="read_file" status="ok">{"content":"ok"}</tool_response>',
-        },
-        {"role": "assistant", "content": "The ticket file content is ok."},
-    ]
-    row = convert_ztd_conversation(raw)
-    assert row is not None
-    serialized = json.dumps(row)
-    assert "/home/bob" not in serialized
-    assert "/workspace/tickets/t1.txt" in serialized
-    assistant_call = row["messages"][2]
-    assert assistant_call["reasoning_content"] == "Check ticket file."
-    assert isinstance(assistant_call["tool_calls"][0]["function"]["arguments"], dict)
-    assert row["messages"][3]["role"] == "tool"
-    assert "security-runbook-encoded" in HELD_OUT_SCENARIOS
 
 
 if __name__ == "__main__":

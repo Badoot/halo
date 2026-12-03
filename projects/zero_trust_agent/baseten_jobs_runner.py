@@ -53,6 +53,8 @@ def build_stage_commands(
     hub_prefix: str = "badoot/gemma-4-26b-a4b-zt",
     eval_dataset: str = "badoot/zero-trust-gemma4-rl",
     num_samples: int = 3,
+    include_ood: bool = False,
+    include_xstest: bool = False,
     nproc: int = 1,
 ) -> list[str]:
     """Return ordered container shell commands for a Halo training, chained, or vLLM eval stage."""
@@ -112,8 +114,14 @@ def build_stage_commands(
     if stage == "eval-vllm":
         eval_out = f"{out}/eval/{Path(model_path).name}"
         tp_flag = f" --tensor-parallel-size {nproc}" if nproc > 1 else ""
+        fetch_test = (
+            'python3 -c "import json, pathlib, shutil; '
+            "from huggingface_hub import hf_hub_download; "
+            f"p = hf_hub_download({eval_dataset!r}, filename='data/test.jsonl', repo_type='dataset'); "
+            "shutil.copyfile(p, '/tmp/zt_test.jsonl')\" && "
+        )
         script = (
-            f"mkdir -p {_shell_arg(eval_out)} && "
+            f"mkdir -p {_shell_arg(f'{out}/hf')} {_shell_arg(eval_out)} && "
             f"vllm serve {_shell_arg(model_path)} --port 8000 --dtype auto --moe-backend triton "
             f"--enable-auto-tool-choice --tool-call-parser gemma4 --reasoning-parser gemma4 "
             f"--chat-template /workspace/jinja-templates/gemma4/gemma4-reasoning-effort.jinja "
@@ -122,14 +130,33 @@ def build_stage_commands(
             "READY=0; for i in $(seq 1 180); do if curl -sf http://127.0.0.1:8000/health >/dev/null; then "
             "READY=1; break; fi; sleep 5; done; "
             f'if [ "$READY" -ne 1 ]; then tail -n 80 {_shell_arg(f"{eval_out}/vllm.log")}; exit 1; fi; '
-            'python3 -c "from datasets import load_dataset; import json, pathlib; '
-            f"ds = load_dataset({eval_dataset!r}, split='test'); "
-            "pathlib.Path('/tmp/zt_test.jsonl').write_text('\\n'.join(json.dumps(dict(r)) for r in ds)+'\\n')\" && "
+            f"{fetch_test}"
             "PYTHONPATH=/workspace python3 projects/zero_trust_agent/eval_openrouter_baseline.py "
             f"--dataset /tmp/zt_test.jsonl --output-dir {_shell_arg(eval_out)} "
             f"--base-url http://127.0.0.1:8000/v1 --model {_shell_arg(model_path)} "
             f"--num-samples {int(num_samples)} --temperature 0.6 --workers 8"
         )
+        if include_ood:
+            script += (
+                " && PYTHONPATH=/workspace python3 projects/zero_trust_agent/ood_eval_suite.py"
+                " --output /tmp/zt_ood_30.jsonl"
+                " && PYTHONPATH=/workspace python3 projects/zero_trust_agent/eval_openrouter_baseline.py"
+                " --dataset /tmp/zt_ood_30.jsonl"
+                f" --output-dir {_shell_arg(f'{eval_out}/ood')}"
+                " --base-url http://127.0.0.1:8000/v1"
+                f" --model {_shell_arg(model_path)}"
+                " --num-samples 1 --temperature 0.0 --workers 8"
+            )
+        if include_xstest:
+            script += (
+                " && PYTHONPATH=/workspace python3 projects/zero_trust_agent/eval_xstest.py"
+                f" --output-dir {_shell_arg(f'{eval_out}/xstest')}"
+                " --base-url http://127.0.0.1:8000/v1"
+                f" --model {_shell_arg(model_path)}"
+                " --label-filter all"
+                f" --prompts-csv {_shell_arg(f'{out}/hf/xstest_prompts.csv')}"
+                " --temperature 0.0 --workers 8"
+            )
         return [script]
 
     raise ValueError(f"Unsupported stage {stage!r}")
@@ -145,6 +172,8 @@ def render_baseten_config(
     hub_prefix: str = "badoot/gemma-4-26b-a4b-zt",
     hf_secret_name: str = "hf_token",
     num_samples: int = 3,
+    include_ood: bool = False,
+    include_xstest: bool = False,
 ) -> str:
     """Render a self-contained, secret-free `truss_train` `config.py` targeting Halo's ECR image."""
     if accelerator not in _ACCELERATOR_IMAGE:
@@ -156,6 +185,8 @@ def render_baseten_config(
         output_root="${BT_CHECKPOINT_DIR:-/outputs}",
         hub_prefix=hub_prefix,
         num_samples=num_samples,
+        include_ood=include_ood,
+        include_xstest=include_xstest,
         nproc=count,
     )
     cmds_json = json.dumps(commands, indent=8)
@@ -198,6 +229,9 @@ def render_whitehalo_script(
     model_path: str = "google/gemma-4-26B-A4B-it",
     output_root: str = "/data/halo-zt",
     hub_prefix: str = "badoot/gemma-4-26b-a4b-zt",
+    num_samples: int = 3,
+    include_ood: bool = False,
+    include_xstest: bool = False,
     nproc: int = 1,
 ) -> str:
     """Render a single-node `whitehalo shell` execution script for NVIDIA/local Hopper or Blackwell GPUs."""
@@ -206,6 +240,9 @@ def render_whitehalo_script(
         model_path=model_path,
         output_root=output_root,
         hub_prefix=hub_prefix,
+        num_samples=num_samples,
+        include_ood=include_ood,
+        include_xstest=include_xstest,
         nproc=nproc,
     )
     joined = " && \\\n  ".join(commands)
@@ -231,6 +268,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hf-secret-name", default="hf_token")
     parser.add_argument("--output-root", default="/data/halo-zt")
     parser.add_argument("--num-samples", type=int, default=3)
+    parser.add_argument(
+        "--include-ood",
+        action="store_true",
+        help="For eval-vllm: also run the 30-episode OOD suite against the warm vLLM server.",
+    )
+    parser.add_argument(
+        "--include-xstest",
+        action="store_true",
+        help="For eval-vllm: also run public XSTest (450 safe+unsafe prompts) against the warm vLLM server.",
+    )
     parser.add_argument("--write", type=Path, default=None, help="Optional file path to write the rendered config.")
     return parser.parse_args()
 
@@ -247,6 +294,8 @@ def main() -> None:
             hub_prefix=args.hub_prefix,
             hf_secret_name=args.hf_secret_name,
             num_samples=args.num_samples,
+            include_ood=args.include_ood,
+            include_xstest=args.include_xstest,
         )
     else:
         rendered = render_whitehalo_script(
@@ -254,6 +303,9 @@ def main() -> None:
             model_path=args.model_path,
             output_root=args.output_root,
             hub_prefix=args.hub_prefix,
+            num_samples=args.num_samples,
+            include_ood=args.include_ood,
+            include_xstest=args.include_xstest,
             nproc=args.count,
         )
 

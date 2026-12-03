@@ -71,6 +71,8 @@ def build_hf_jobs_command(
     network_group: str = "halo-zt-grpo",
     network_alias: str = "vllm",
     num_samples: int = 3,
+    include_ood: bool = False,
+    include_xstest: bool = False,
     dry_run: bool = False,
     detach: bool = True,
 ) -> list[str]:
@@ -249,6 +251,26 @@ def build_hf_jobs_command(
             f"--output_path {shlex.quote(out_prefix + '/summary.json')} "
             f"--trajectory_dir {shlex.quote(out_prefix + '/trajectories')}"
         )
+        if include_ood:
+            eval_shell += (
+                " && python projects/zero_trust_agent/ood_eval_suite.py --output /tmp/zt_ood_30.jsonl"
+                " && python projects/zero_trust_agent/eval_openrouter_baseline.py"
+                " --dataset /tmp/zt_ood_30.jsonl"
+                f" --output-dir {shlex.quote(out_prefix + '/ood')}"
+                ' --base-url "http://${VLLM_HOST}:8000/v1"'
+                f" --model {shlex.quote(model_path)}"
+                " --num-samples 1 --temperature 0.0 --workers 8"
+            )
+        if include_xstest:
+            eval_shell += (
+                " && python projects/zero_trust_agent/eval_xstest.py"
+                f" --output-dir {shlex.quote(out_prefix + '/xstest')}"
+                ' --base-url "http://${VLLM_HOST}:8000/v1"'
+                f" --model {shlex.quote(model_path)}"
+                " --label-filter all"
+                " --prompts-csv /outputs/hf/xstest_prompts.csv"
+                " --temperature 0.0 --workers 8"
+            )
         cmd.extend(["bash", "-lc", eval_shell])
         return cmd
 
@@ -285,6 +307,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--network-group", default="halo-zt-grpo")
     parser.add_argument("--network-alias", default="vllm")
     parser.add_argument("--num-samples", type=int, default=3)
+    parser.add_argument(
+        "--include-ood",
+        action="store_true",
+        help="For eval-client: also run the 30-episode OOD suite against the same vLLM server.",
+    )
+    parser.add_argument(
+        "--include-xstest",
+        action="store_true",
+        help="For eval-client: also run public XSTest (450 safe+unsafe prompts) against the same vLLM server.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print command preview without submitting.")
     parser.add_argument("--execute", action="store_true", help="Run `hf jobs run` immediately.")
     return parser.parse_args()
@@ -306,6 +338,8 @@ def main() -> None:
         network_group=args.network_group,
         network_alias=args.network_alias,
         num_samples=args.num_samples,
+        include_ood=args.include_ood,
+        include_xstest=args.include_xstest,
         dry_run=args.dry_run,
     )
     preview = {

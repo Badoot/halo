@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from projects.zero_trust_agent.audit_submission import audit_repository
 from projects.zero_trust_agent.baseten_jobs_runner import (
     build_stage_commands,
     render_baseten_config,
@@ -387,6 +388,19 @@ def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
     assert "READY=0" in eval_cmd[-1]
     assert "--env_type zero_trust_tools" in eval_cmd[-1]
     assert "--num_samples 3" in eval_cmd[-1]
+    assert "ood_eval_suite.py" not in eval_cmd[-1]
+    assert "eval_xstest.py" not in eval_cmd[-1]
+
+    eval_full_cmd = build_hf_jobs_command(
+        stage="eval-client",
+        bucket="badoot/halo-zt-runs",
+        include_ood=True,
+        include_xstest=True,
+    )
+    assert "ood_eval_suite.py --output /tmp/zt_ood_30.jsonl" in eval_full_cmd[-1]
+    assert "eval_openrouter_baseline.py --dataset /tmp/zt_ood_30.jsonl" in eval_full_cmd[-1]
+    assert "eval_xstest.py" in eval_full_cmd[-1]
+    assert "--label-filter all" in eval_full_cmd[-1]
 
     with pytest.raises(ValueError, match="adapter-dir"):
         build_hf_jobs_command(stage="merge", bucket="badoot/halo-zt-runs")
@@ -842,9 +856,14 @@ def test_enrich_offline_grpo_k4_and_baseten_runner(tmp_path: Path) -> None:
     assert "offline_grpo_gemma4_26b_a4b_whitecircle.yaml" in chain_cfg
     compile(chain_cfg, "baseten_chain_config.py", "exec")
 
-    eval_cfg = render_baseten_config(stage="eval-vllm", accelerator="H200", count=1)
+    eval_cfg = render_baseten_config(
+        stage="eval-vllm", accelerator="H200", count=1, include_ood=True, include_xstest=True
+    )
     assert VLLM_IMAGE in eval_cfg
+    assert "hf_hub_download" in eval_cfg
     assert "--base-url http://127.0.0.1:8000/v1" in eval_cfg
+    assert "ood_eval_suite.py" in eval_cfg
+    assert "eval_xstest.py" in eval_cfg
     compile(eval_cfg, "baseten_eval_config.py", "exec")
 
     wh_script = render_whitehalo_script(stage="chain-m1-m3a", output_root="/data/zt")
@@ -992,6 +1011,34 @@ def test_halo_eval_env_trajectory_adapter_and_ood_bundle(tmp_path: Path) -> None
     assert bundle["ood_stages"][0]["stage"] == "M3-OOD"
     assert bundle["holdout_stages"][0]["stage"] == "M1-Holdout"
     assert len(bundle["trajectory_examples"]) == 2
+
+
+def test_submission_guardrail_auditor(tmp_path: Path) -> None:
+    report = audit_repository(REPO_ROOT, strict_final=False)
+    assert report["ok"] is True, f"Guardrail errors on real repo: {report['errors']}"
+    assert report["configs_checked"] == 7
+
+    # Synthetic broken repo must flag host paths, stray markdown, and strict-final gaps.
+    fake_proj = tmp_path / "projects/zero_trust_agent"
+    fake_cfg = fake_proj / "configs"
+    fake_comp = tmp_path / "competition"
+    fake_cfg.mkdir(parents=True)
+    fake_comp.mkdir(parents=True)
+    (fake_proj / "stray.md").write_text("# oops\n", encoding="utf-8")
+    fake_host_path = "/" + "home/alice/secret.txt"
+    (fake_proj / "leaky.py").write_text(f'PATH = "{fake_host_path}"\n', encoding="utf-8")
+    (fake_cfg / "bad.yaml").write_text("dataset: Badoot/bad\nreport_to: wandb\n", encoding="utf-8")
+    (fake_comp / "submission.yaml").write_text(
+        "schema: 1\ntrack: ft-gemma\nbase_commit: nothex\npartner_tracks: [baseten]\npartner:\n  used: ''\n",
+        encoding="utf-8",
+    )
+    bad = audit_repository(tmp_path, strict_final=True)
+    assert bad["ok"] is False
+    joined = "\n".join(bad["errors"])
+    assert "Stray Markdown" in joined
+    assert "Host filesystem path" in joined
+    assert "base_commit" in joined
+    assert "partner_tracks entry 'baseten'" in joined
 
 
 if __name__ == "__main__":
