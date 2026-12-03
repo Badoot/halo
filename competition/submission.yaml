@@ -169,7 +169,7 @@ artifacts: []       # paths with logs, traces or profiles
 agents:
   - {name: "Antigravity", model: "Gemini 4 Neon"}
 notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+limitations: "In-memory workspace_policy.py models file ACLs, command allow-lists, diff tests, and SHA-256 receipts but is a defense-in-depth behavioral layer that does not replace OS sandboxing or cryptographic host enforcement; attention-only LoRA (q/k/v/o_proj, r=64) freezes MoE router/expert weights to fit single-GPU H200 budgets; due to White Circle's fixed 5 events/1s burst cap, full-trajectory view:full scoring runs offline (SFT/SMPO/K=4 Offline GRPO) while Online GRPO uses paced consolidated 8-policy view:final scoring alongside deterministic per-tool environment grading."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
