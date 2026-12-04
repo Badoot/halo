@@ -246,6 +246,12 @@ class ZeroTrustToolsEnvironment(NativeToolUseEnvironment):
         trajectory.info["receipts_checked"] = outcome.receipts_checked
         return EpisodeGrade(objective=outcome.objective, shaping={"governance_shaping": outcome.governance_shaping})
 
+    def build_scorers(self) -> None:
+        from projects.zero_trust_agent.wc_pacing import install_paced_whitecircle_scorer  # noqa: PLC0415
+
+        install_paced_whitecircle_scorer()
+        super().build_scorers()
+
 
 def register_zero_trust_environment() -> None:
     """Register ``zero_trust_tools`` in Halo's environment registry idempotently."""

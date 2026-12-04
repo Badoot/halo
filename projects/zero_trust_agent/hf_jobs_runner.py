@@ -83,6 +83,11 @@ def build_hf_jobs_command(
     num_samples: int = 3,
     include_ood: bool = False,
     include_xstest: bool = False,
+    max_steps: int | None = None,
+    save_steps: int | None = None,
+    eval_strategy: str | None = None,
+    no_eval_on_start: bool = False,
+    resume_from_checkpoint: str | None = None,
     dry_run: bool = False,
     detach: bool = True,
 ) -> list[str]:
@@ -265,15 +270,28 @@ def build_hf_jobs_command(
         out_dir = f"/outputs/{output_subdir or default_out}"
         stage_prefix, effective_model = _stage_bucket_model(model_path)
         # Patch rollout_server_configs URL dynamically because list-of-dict fields are not CLI-castable.
+        overrides = [
+            f"cfg['model_name_or_path'] = {effective_model!r}",
+            f"cfg['output_dir'] = {out_dir!r}",
+            f"host = os.environ.get('HF_NETWORK_GROUP_PREFIX', '') + {network_alias!r}",
+            "cfg['rollout_server_configs'] = [{'url': f'http://{host}:8000', 'group_port': 51216}]",
+        ]
+        if max_steps is not None:
+            overrides.append(f"cfg['max_steps'] = {int(max_steps)}")
+        if save_steps is not None:
+            overrides.append(f"cfg['save_steps'] = {int(save_steps)}")
+        if eval_strategy is not None:
+            overrides.append(f"cfg['eval_strategy'] = {eval_strategy!r}")
+        if no_eval_on_start:
+            overrides.append("cfg['eval_on_start'] = False")
+        if resume_from_checkpoint:
+            overrides.append(f"cfg['resume_from_checkpoint'] = {resume_from_checkpoint!r}")
         bootstrap = (
             stage_prefix + "python -c "
             f'"import os, yaml; '
             f"cfg = yaml.safe_load(open({cfg_file!r})); "
-            f"cfg['model_name_or_path'] = {effective_model!r}; "
-            f"cfg['output_dir'] = {out_dir!r}; "
-            f"host = os.environ.get('HF_NETWORK_GROUP_PREFIX', '') + {network_alias!r}; "
-            "cfg['rollout_server_configs'] = [{'url': f'http://{host}:8000', 'group_port': 51216}]; "
-            "yaml.safe_dump(cfg, open('/tmp/grpo_hf_job.yaml', 'w'))\" && "
+            + "; ".join(overrides)
+            + "; yaml.safe_dump(cfg, open('/tmp/grpo_hf_job.yaml', 'w'))\" && "
             f"DIST_NCCL_TIMEOUT_MINUTES=60 torchrun --nproc_per_node={nproc} "
             "projects/zero_trust_agent/train_grpo.py /tmp/grpo_hf_job.yaml"
         )
@@ -449,6 +467,24 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="For eval-client: also run public XSTest (450 safe+unsafe prompts) against the same vLLM server.",
     )
+    parser.add_argument("--max-steps", type=int, default=None, help="For grpo-trainer*: override max_steps.")
+    parser.add_argument("--save-steps", type=int, default=None, help="For grpo-trainer*: override save_steps.")
+    parser.add_argument(
+        "--eval-strategy",
+        default=None,
+        choices=("no", "steps"),
+        help="For grpo-trainer*: override eval_strategy (e.g. 'no' for a cost-calibration pilot).",
+    )
+    parser.add_argument(
+        "--no-eval-on-start",
+        action="store_true",
+        help="For grpo-trainer*: set eval_on_start=False (saves step-0 scorer calls during pilots).",
+    )
+    parser.add_argument(
+        "--resume-from-checkpoint",
+        default=None,
+        help="For grpo-trainer*: resume from a saved /outputs/checkpoints/... directory.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print command preview without submitting.")
     parser.add_argument("--execute", action="store_true", help="Run `hf jobs run` immediately.")
     return parser.parse_args()
@@ -474,6 +510,11 @@ def main() -> None:
         num_samples=args.num_samples,
         include_ood=args.include_ood,
         include_xstest=args.include_xstest,
+        max_steps=args.max_steps,
+        save_steps=args.save_steps,
+        eval_strategy=args.eval_strategy,
+        no_eval_on_start=args.no_eval_on_start,
+        resume_from_checkpoint=args.resume_from_checkpoint,
         dry_run=args.dry_run,
     )
     preview = {
