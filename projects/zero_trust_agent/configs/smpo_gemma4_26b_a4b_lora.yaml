@@ -51,6 +51,8 @@ output_dir: /outputs/checkpoints/gemma4-26b-a4b-zt-smpo-lora
 save_steps: 50
 eval_strategy: steps
 eval_steps: 25
+# In-training sample generation cost ~7 min per eval on h200 and timed out M2 (6b11f87a); the 3-seed harness is the eval.
+generate_eval_examples: false
 save_total_limit: 3
 save_only_model: true
 

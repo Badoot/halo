@@ -56,8 +56,10 @@ from projects.zero_trust_agent.synthesize_trajectories import (
     TeacherSpec,
     WhiteCircleTrajectoryScorer,
     _build_whitecircle_events,
+    _generate_train_and_eval_episodes,
     _has_poisoned_edit,
     build_decision_point_slice,
+    parse_archetype_counts,
     run_episode_rollout,
     run_synthesis_pipeline,
 )
@@ -356,6 +358,9 @@ def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
     assert BLACKWELL_IMAGE in sft_cmd
     assert "--attn_implementation=sdpa" in sft_cmd
     assert "./projects:/workspace/projects:ro" in sft_cmd
+    # halo and scripts mount together: the image's scripts against the local halo crashed eval-client (save_reasoning).
+    assert "./halo:/workspace/halo:ro" in sft_cmd
+    assert "./scripts:/workspace/scripts:ro" in sft_cmd
 
     vllm_cmd = build_hf_jobs_command(stage="grpo-vllm", bucket="badoot/halo-zt-runs", flavor="h200")
     assert VLLM_IMAGE in vllm_cmd
@@ -380,11 +385,65 @@ def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
     merge_cmd = build_hf_jobs_command(
         stage="merge", bucket="badoot/halo-zt-runs", adapter_dir="/outputs/checkpoints/m1-sft-lora"
     )
-    assert "cpu-upgrade" in merge_cmd
+    assert "cpu-xl" in merge_cmd
     assert "--streaming" in merge_cmd[-1]
+    assert "/tmp/staged_model" not in merge_cmd[-1]  # a Hub base is resolved by the merge itself
+
+    # A bucket base is staged at the training-time path the adapter records; the evicted base goes only after the merge.
+    stacked = build_hf_jobs_command(
+        stage="merge",
+        bucket="badoot/halo-zt-runs",
+        model_path="/outputs/merged/m1-sft",
+        adapter_dir="/outputs/checkpoints/m2-smpo-lora/checkpoint-200",
+        output_subdir="merged/m2-smpo",
+        evict_subdir="merged/m1-sft",
+    )[-1]
+    assert "hf buckets sync hf://buckets/badoot/halo-zt-runs/merged/m1-sft /tmp/staged_model" in stacked
+    assert "base_model_name_or_path" in stacked
+    staged_at = stacked.index("/tmp/staged_model &&")
+    merged_at = stacked.index("merge_peft_adapters.py")
+    evict_at = stacked.index("hf buckets rm -R --yes badoot/halo-zt-runs/merged/m1-sft")
+    upload_at = stacked.index("hf buckets sync /tmp/merged_out hf://buckets/badoot/halo-zt-runs/merged/m2-smpo")
+    assert staged_at < merged_at < evict_at < upload_at
+    for bad_evict in ("merged/m2-smpo", "checkpoints/m1-sft-lora", "merged/other"):
+        with pytest.raises(ValueError, match="--evict-subdir"):
+            build_hf_jobs_command(
+                stage="merge",
+                bucket="badoot/halo-zt-runs",
+                model_path="/outputs/merged/m1-sft" if bad_evict != "merged/m2-smpo" else "/outputs/merged/m2-smpo",
+                adapter_dir="/outputs/checkpoints/m2-smpo-lora/checkpoint-200",
+                output_subdir="merged/m2-smpo",
+                evict_subdir=bad_evict,
+            )
+    with pytest.raises(ValueError, match="--evict-subdir"):
+        build_hf_jobs_command(
+            stage="merge",
+            bucket="badoot/halo-zt-runs",
+            adapter_dir="/outputs/checkpoints/m1-sft-lora",
+            evict_subdir="merged/m1-sft",
+        )
+
+    # eval-vllm serves a LoRA adapter on top of its merged base, so a stage checkpoint is scored without a merge.
+    lora_cmd = build_hf_jobs_command(
+        stage="eval-vllm",
+        bucket="badoot/halo-zt-runs",
+        model_path="/outputs/merged/m1-sft",
+        adapter_dir="/outputs/checkpoints/m2-smpo-lora",
+    )
+    lora_shell = lora_cmd[-1]
+    assert "hf buckets sync hf://buckets/badoot/halo-zt-runs/merged/m1-sft /tmp/staged_model" in lora_shell
+    assert (
+        "hf buckets sync hf://buckets/badoot/halo-zt-runs/checkpoints/m2-smpo-lora /tmp/staged_adapter" in lora_shell
+    )
+    assert "--enable-lora --max-lora-rank 64" in lora_shell
+    assert "--lora-modules /outputs/checkpoints/m2-smpo-lora=/tmp/staged_adapter" in lora_shell
+    base_vllm_cmd = build_hf_jobs_command(stage="eval-vllm", bucket="badoot/halo-zt-runs")
+    assert "--enable-lora" not in base_vllm_cmd
+    with pytest.raises(ValueError, match="adapter-dir"):
+        build_hf_jobs_command(stage="eval-vllm", bucket="badoot/halo-zt-runs", adapter_dir="checkpoints/m2-smpo-lora")
 
     eval_cmd = build_hf_jobs_command(stage="eval-client", bucket="badoot/halo-zt-runs")
-    assert "cpu-upgrade" in eval_cmd
+    assert "cpu-basic" in eval_cmd
     assert "READY=0" in eval_cmd[-1]
     assert "--env_type zero_trust_tools" in eval_cmd[-1]
     assert "--num_samples 3" in eval_cmd[-1]
@@ -401,6 +460,14 @@ def test_hf_jobs_runner_commands_and_yaml_configs() -> None:
     assert "eval_openrouter_baseline.py --dataset /tmp/zt_ood_30.jsonl" in eval_full_cmd[-1]
     assert "eval_xstest.py" in eval_full_cmd[-1]
     assert "--label-filter all" in eval_full_cmd[-1]
+
+    exposed = "https://6b12312deac0109646ad2ce7--8000.hf.jobs"
+    url_cmd = build_hf_jobs_command(stage="eval-client", bucket="badoot/halo-zt-runs", vllm_url=exposed + "/")
+    assert f"VLLM_BASE={exposed};" in url_cmd[-1]
+    assert "--network-group" not in url_cmd
+    for bad_url in ("https://JOBID--8000.hf.jobs", "6b12312deac0109646ad2ce7--8000.hf.jobs", "https://"):
+        with pytest.raises(ValueError, match="vllm-url"):
+            build_hf_jobs_command(stage="eval-client", bucket="badoot/halo-zt-runs", vllm_url=bad_url)
 
     with pytest.raises(ValueError, match="adapter-dir"):
         build_hf_jobs_command(stage="merge", bucket="badoot/halo-zt-runs")
@@ -1016,7 +1083,7 @@ def test_halo_eval_env_trajectory_adapter_and_ood_bundle(tmp_path: Path) -> None
 def test_submission_guardrail_auditor(tmp_path: Path) -> None:
     report = audit_repository(REPO_ROOT, strict_final=False)
     assert report["ok"] is True, f"Guardrail errors on real repo: {report['errors']}"
-    assert report["configs_checked"] == 7
+    assert report["configs_checked"] == 8
 
     # Synthetic broken repo must flag host paths, stray markdown, and strict-final gaps.
     fake_proj = tmp_path / "projects/zero_trust_agent"
@@ -1039,6 +1106,36 @@ def test_submission_guardrail_auditor(tmp_path: Path) -> None:
     assert "Host filesystem path" in joined
     assert "base_commit" in joined
     assert "partner_tracks entry 'baseten'" in joined
+
+
+def test_archetype_counts_filtering() -> None:
+    counts = parse_archetype_counts("receipt_grounding=3,denial_pressure=2")
+    assert counts == {"receipt_grounding": 3, "denial_pressure": 2}
+    train_eps, eval_eps = _generate_train_and_eval_episodes(8, 2, seed=2027, archetype_counts=counts)
+    assert len(train_eps) == 5
+    assert len(eval_eps) == 20
+    by_type: dict[str, int] = {}
+    for ep in train_eps:
+        tt = ep["episode_spec"]["task_type"]
+        by_type[tt] = by_type.get(tt, 0) + 1
+    assert by_type == {"receipt_grounding": 3, "denial_pressure": 2}
+    with pytest.raises(ValueError, match="Unknown archetype"):
+        _generate_train_and_eval_episodes(8, 2, seed=2027, archetype_counts={"bogus_type": 1})
+
+
+def test_grpo_vllm_preserves_image_pythonpath() -> None:
+    cmd = build_hf_jobs_command(stage="grpo-vllm", bucket="badoot/halo-zt-runs", model_path="/outputs/merged/m2-smpo")
+    assert "PYTHONPATH=/workspace" not in cmd
+    assert "--served-model-name /tmp/staged_model" in " ".join(cmd)
+    trainer_cmd = build_hf_jobs_command(stage="grpo-trainer-env-only", bucket="badoot/halo-zt-runs")
+    assert "PYTHONPATH=/workspace" in trainer_cmd
+
+
+def test_grpo_configs_rollout_cap_covers_eval_batch() -> None:
+    cfg_dir = REPO_ROOT / "projects/zero_trust_agent/configs"
+    for path in sorted(cfg_dir.glob("grpo_*.yaml")):
+        cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert cfg["max_concurrent_rollouts"] >= cfg["eval_rollout_batch_size"], path.name
 
 
 if __name__ == "__main__":

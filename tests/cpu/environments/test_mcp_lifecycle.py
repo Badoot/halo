@@ -938,5 +938,51 @@ async def test_call_tool_formats_wrapped_and_undecodable_base64():
         await env.disconnect()
 
 
+async def test_call_tool_records_model_extra_on_trajectory():
+    env = _StubMCPEnv()
+    results = [
+        mcp_types.CallToolResult(
+            content=[mcp_types.TextContent(type="text", text="ok")],
+            isError=False,
+            receipt={"id": "r1", "status": "COMPLETED"},
+        ),
+        mcp_types.CallToolResult(
+            content=[mcp_types.TextContent(type="text", text="plain")],
+            isError=False,
+        ),
+        mcp_types.CallToolResult(
+            content=[mcp_types.TextContent(type="text", text="denied")],
+            isError=True,
+            receipt={"id": "r2", "status": "FAILED"},
+        ),
+    ]
+    idx = 0
+
+    async def call_tool(name, arguments):
+        nonlocal idx
+        res = results[idx]
+        idx += 1
+        return res
+
+    env.stub_session.call_tool = call_tool
+    ids, _ = await env.reset_async(["ep1", "ep2"])
+    try:
+        calls = [
+            {"id": "c1", "function": {"name": "stub_tool", "arguments": "{}"}},
+            {"id": "c2", "function": {"name": "stub_tool", "arguments": "{}"}},
+            {"id": "c3", "function": {"name": "stub_tool", "arguments": "{}"}},
+        ]
+        await env.step_async([ids[0]], ["calling"], [{"finish_reason": "tool_calls", "tool_calls": calls}])
+
+        traj0, traj1 = env.get_trajectories(ids)
+        assert traj0.info.get("mcp_tool_extras") == [
+            {"receipt": {"id": "r1", "status": "COMPLETED"}},
+            {"receipt": {"id": "r2", "status": "FAILED"}},
+        ]
+        assert "mcp_tool_extras" not in traj1.info
+    finally:
+        await env.disconnect()
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

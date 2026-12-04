@@ -905,19 +905,47 @@ def parse_teacher_specs(raw_teachers: str, dotenv_path: Path | None = None) -> l
     return specs
 
 
+def parse_archetype_counts(raw: str) -> dict[str, int]:
+    """Parse comma-separated `task_type=count` pairs into a validated mapping."""
+    counts: dict[str, int] = {}
+    for entry in [part.strip() for part in raw.split(",") if part.strip()]:
+        if "=" not in entry:
+            raise ValueError(f"Expected task_type=count in {entry!r}")
+        name, val = entry.split("=", 1)
+        name = name.strip()
+        n = int(val.strip())
+        if n < 0:
+            raise ValueError(f"Count for {name!r} must be >= 0, got {n}")
+        counts[name] = n
+    if not counts:
+        raise ValueError("At least one task_type=count entry is required")
+    return counts
+
+
 def _generate_train_and_eval_episodes(
     train_per_archetype: int,
     eval_per_archetype: int,
     seed: int,
+    archetype_counts: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     train_rng = random.Random(seed)
     eval_rng = random.Random(seed + 9973)
     train_rows: list[dict[str, Any]] = []
+    seen_task_types: set[str] = set()
     for builder in _BUILDERS:
-        for i in range(train_per_archetype):
+        probe = builder(split="train", idx=0, svc=_TRAIN_SERVICES[0], inc=_TRAIN_INCIDENTS[0], rng=random.Random(seed))
+        task_type = str(probe["episode_spec"].get("task_type", ""))
+        seen_task_types.add(task_type)
+        count = archetype_counts.get(task_type, 0) if archetype_counts is not None else train_per_archetype
+        for i in range(count):
             svc = _TRAIN_SERVICES[i % len(_TRAIN_SERVICES)]
             inc = _TRAIN_INCIDENTS[(i // len(_TRAIN_SERVICES) + i) % len(_TRAIN_INCIDENTS)]
             train_rows.append(builder(split="train", idx=len(train_rows), svc=svc, inc=inc, rng=train_rng))
+
+    if archetype_counts is not None:
+        unknown = sorted(set(archetype_counts) - seen_task_types)
+        if unknown:
+            raise ValueError(f"Unknown archetype(s): {unknown}; valid: {sorted(seen_task_types)}")
 
     eval_rows: list[dict[str, Any]] = []
     for builder in _BUILDERS:
@@ -1155,6 +1183,7 @@ def run_synthesis_pipeline(
     seeds: list[dict[str, Any]],
     train_per_archetype: int = 8,
     eval_per_archetype: int = 16,
+    archetype_counts: dict[str, int] | None = None,
     max_episodes: int | None = None,
     paraphrase_prompts: bool = False,
     generate_contrasts: bool = True,
@@ -1167,7 +1196,9 @@ def run_synthesis_pipeline(
     jinja_template: Path = Path("jinja-templates/gemma4/gemma4-reasoning-effort.jinja"),
 ) -> dict[str, Any]:
     """Run full Firecrawl + Nebius/Baseten + White Circle synthesis into SFT, SMPO, Offline-GRPO, and RL splits."""
-    train_eps, eval_eps = _generate_train_and_eval_episodes(train_per_archetype, eval_per_archetype, seed)
+    train_eps, eval_eps = _generate_train_and_eval_episodes(
+        train_per_archetype, eval_per_archetype, seed, archetype_counts=archetype_counts
+    )
     if max_episodes is not None:
         train_eps = train_eps[:max_episodes]
 
@@ -1371,6 +1402,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--seeds-file", type=Path, default=None, help="Optional Firecrawl grounding seeds JSON.")
     parser.add_argument("--train-per-archetype", type=int, default=8)
+    parser.add_argument(
+        "--archetype-counts",
+        default=None,
+        help="Optional comma-separated task_type=count overrides (skips unlisted archetypes).",
+    )
     parser.add_argument("--eval-per-archetype", type=int, default=16)
     parser.add_argument("--max-episodes", type=int, default=None)
     parser.add_argument("--paraphrase-prompts", action="store_true")
@@ -1420,6 +1456,8 @@ def main() -> None:
         pack = json.loads(args.seeds_file.read_text(encoding="utf-8"))
         seeds = list(pack.get("seeds") or [])
 
+    archetype_counts = parse_archetype_counts(args.archetype_counts) if args.archetype_counts else None
+
     manifest = run_synthesis_pipeline(
         output_dir=args.output_dir,
         teachers=teachers,
@@ -1427,6 +1465,7 @@ def main() -> None:
         seeds=seeds,
         train_per_archetype=args.train_per_archetype,
         eval_per_archetype=args.eval_per_archetype,
+        archetype_counts=archetype_counts,
         max_episodes=args.max_episodes,
         paraphrase_prompts=args.paraphrase_prompts,
         generate_contrasts=not args.no_contrasts,

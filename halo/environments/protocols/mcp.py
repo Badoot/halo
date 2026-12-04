@@ -30,6 +30,9 @@ _MCP_DISCONNECT_TIMEOUT_S = 30.0
 # The SDK waits forever by default, so a hung server would hold the episode to its deadline.
 MCP_REQUEST_TIMEOUT_S = 120.0
 
+# Trajectory info key holding per-call ``CallToolResult.model_extra`` dicts when present.
+MCP_TOOL_EXTRAS_KEY = "mcp_tool_extras"
+
 _MCP_TRANSPORTS = ("stdio", "sse")
 
 MCP_SERVERS = {
@@ -371,6 +374,12 @@ class NativeMCPClientEnvironment(AsyncNativeToolUseEnvironment):
         """A failure raises, since an error string would be booked as a successful call."""
         session = await self._call_session()
         result = await session.call_tool(name, arguments=arguments)
+
+        extra = getattr(result, "model_extra", None)
+        if extra:
+            trajectory = self.active_trajectory()
+            if trajectory is not None:
+                trajectory.info.setdefault(MCP_TOOL_EXTRAS_KEY, []).append(deepcopy(dict(extra)))
 
         content = _format_mcp_tool_result(result)
         if result.isError:

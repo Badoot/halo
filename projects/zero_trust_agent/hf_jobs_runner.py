@@ -3,21 +3,27 @@
 
 Wraps `hf jobs run` with Halo's pinned ECR images (`hopper-1.3.0`, `blackwell-1.3.0`,
 `vllm-0.32.0-1.3.0`), mounts the persistent HF Storage Bucket at `/outputs`, mounts
-`./projects` read-only at `/workspace/projects`, and supports `--dry-run` previews.
+`./projects`, `./halo` and `./scripts` read-only over `/workspace/*` (one coherent source tree, never the
+image's scripts against the local halo), and supports `--dry-run` previews.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 HOPPER_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 BLACKWELL_IMAGE = "public.ecr.aws/whitecircle/halo:blackwell-1.3.0"
 VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+
+# Exposed HF Jobs port host; rejects unfilled placeholders like JOBID / <EXPOSED_URL> before a paid launch.
+_HF_JOBS_HOST_RE = re.compile(r"[0-9a-f]{24}--\d+\.hf\.jobs")
 
 _FLAVOR_META: dict[str, tuple[str, int]] = {
     "h200": (HOPPER_IMAGE, 1),
@@ -69,6 +75,7 @@ def build_hf_jobs_command(
     output_subdir: str | None = None,
     hub_model_id: str | None = None,
     adapter_dir: str | None = None,
+    evict_subdir: str | None = None,
     dataset: str = "badoot/zero-trust-gemma4-rl",
     network_group: str = "halo-zt-grpo",
     network_alias: str = "vllm",
@@ -109,14 +116,19 @@ def build_hf_jobs_command(
             "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
             "-e",
             "HF_HOME=/tmp/hf",
-            "-e",
-            "PYTHONPATH=/workspace",
             "-v",
             f"hf://buckets/{bucket}:/outputs",
             "-v",
             "./projects:/workspace/projects:ro",
+            "-v",
+            "./halo:/workspace/halo:ro",
+            "-v",
+            "./scripts:/workspace/scripts:ro",
         ]
     )
+
+    if stage not in ("grpo-vllm", "eval-vllm"):
+        cmd.extend(["-e", "PYTHONPATH=/workspace"])
 
     if stage in ("grpo-trainer", "grpo-trainer-wc-final"):
         cmd.extend(["--secrets", "WHITECIRCLE_API_KEY", "--network-group", network_group])
@@ -146,20 +158,19 @@ def build_hf_jobs_command(
                 "./jinja-templates:/workspace/jinja-templates:ro",
             ]
         )
-    elif stage == "eval-client":
-        if not vllm_url:
-            cmd.extend(["--network-group", network_group])
+    elif stage == "eval-client" and not vllm_url:
+        cmd.extend(["--network-group", network_group])
 
     cmd.extend([image, "--"])
 
-    def _stage_bucket_model(path: str) -> tuple[str, str]:
-        """If path is under /outputs/, return (shell_prefix, '/tmp/staged_model') to avoid slow FUSE shard reads."""
+    def _stage_bucket_model(path: str, dest: str = "/tmp/staged_model") -> tuple[str, str]:
+        """If path is under /outputs/, return (shell_prefix, dest) to avoid slow FUSE shard reads."""
         if not path.startswith("/outputs/"):
             return "", path
         rel = path[len("/outputs/") :].strip("/")
         src = f"hf://buckets/{bucket}/{rel}"
-        prefix = f"mkdir -p /tmp/staged_model && hf buckets sync {shlex.quote(src)} /tmp/staged_model && "
-        return prefix, "/tmp/staged_model"
+        prefix = f"mkdir -p {dest} && hf buckets sync {shlex.quote(src)} {dest} && "
+        return prefix, dest
 
     if stage in _STAGE_CONFIGS:
         halo_task, config_path = _STAGE_CONFIGS[stage]
@@ -191,7 +202,7 @@ def build_hf_jobs_command(
             "serve",
             effective_model,
             "--served-model-name",
-            model_path,
+            effective_model if stage == "grpo-vllm" else model_path,
             "--port",
             "8000",
             "--dtype",
@@ -219,6 +230,16 @@ def build_hf_jobs_command(
                     '{"backend":"nccl"}',
                 ]
             )
+        if stage == "eval-vllm" and adapter_dir:
+            # Serve the LoRA on its merged base under the adapter's /outputs path, so eval-client passes
+            # `--model-path <adapter_dir>` and the bucket never holds a second 52 GB merged copy.
+            if not adapter_dir.startswith("/outputs/"):
+                raise ValueError("--adapter-dir for stage='eval-vllm' must be a /outputs/ bucket path")
+            adapter_prefix, staged_adapter = _stage_bucket_model(adapter_dir, "/tmp/staged_adapter")
+            stage_prefix += adapter_prefix
+            vllm_args.extend(
+                ["--enable-lora", "--max-lora-rank", "64", "--lora-modules", f"{adapter_dir}={staged_adapter}"]
+            )
         if stage_prefix:
             cmd.extend(["bash", "-lc", stage_prefix + shlex.join(vllm_args)])
         else:
@@ -245,8 +266,7 @@ def build_hf_jobs_command(
         stage_prefix, effective_model = _stage_bucket_model(model_path)
         # Patch rollout_server_configs URL dynamically because list-of-dict fields are not CLI-castable.
         bootstrap = (
-            stage_prefix
-            + "python -c "
+            stage_prefix + "python -c "
             f'"import os, yaml; '
             f"cfg = yaml.safe_load(open({cfg_file!r})); "
             f"cfg['model_name_or_path'] = {effective_model!r}; "
@@ -265,13 +285,36 @@ def build_hf_jobs_command(
             raise ValueError("--adapter-dir is required for stage='merge'")
         sub = (output_subdir or "merged/gemma4-26b-a4b-zt-merged").strip("/")
         bucket_dest = f"hf://buckets/{bucket}/{sub}"
+        # An adapter trained on a bucket base records the training-time staging path as its base, so the merge
+        # stages that base to the same path and refuses an adapter recording any other base.
+        base_prefix, staged_base = _stage_bucket_model(model_path)
+        if base_prefix:
+            base_check = (
+                "python -c "
+                + shlex.quote(
+                    "import json, sys; "
+                    f"base = json.load(open(sys.argv[1] + '/adapter_config.json'))['base_model_name_or_path']; "
+                    f"sys.exit(0 if base == {staged_base!r} else f'adapter base {{base!r}} != {staged_base}')"
+                )
+                + f" {shlex.quote(adapter_dir)} && "
+            )
+            base_prefix = base_check + base_prefix
+        evict_cmd = ""
+        if evict_subdir:
+            evict = evict_subdir.strip("/")
+            if not base_prefix or evict != model_path[len("/outputs/") :].strip("/"):
+                raise ValueError("--evict-subdir must name the staged bucket --model-path base of this merge")
+            if not evict.startswith("merged/") or evict == sub:
+                raise ValueError("--evict-subdir must be a merged/ model other than --output-subdir")
+            # Bucket quota holds one merged model: drop the base only after it is staged and the merge succeeded.
+            evict_cmd = f"hf buckets rm -R --yes {shlex.quote(f'{bucket}/{evict}')} && "
         # Merge to local NVMe first so streaming shard renames are atomic POSIX ops, then sync synchronously to bucket.
         merge_cmd = (
-            f"rm -rf /tmp/merged_out && mkdir -p /tmp/merged_out && "
+            f"{base_prefix}rm -rf /tmp/merged_out && mkdir -p /tmp/merged_out && "
             f"python scripts/after_training/merge_peft_adapters.py "
             f"--adapter_dir {shlex.quote(adapter_dir)} "
             f"--output_dir /tmp/merged_out --streaming && "
-            f"ls -lh /tmp/merged_out && "
+            f"ls -lh /tmp/merged_out && {evict_cmd}"
             f"hf buckets sync /tmp/merged_out {shlex.quote(bucket_dest)} --delete"
         )
         if hub_model_id:
@@ -283,8 +326,16 @@ def build_hf_jobs_command(
         out_prefix = f"/outputs/{output_subdir or 'eval/gemma4-26b-a4b-zt'}"
         if vllm_url:
             clean_url = vllm_url.rstrip("/")
+            host = urlparse(clean_url).hostname or ""
+            if urlparse(clean_url).scheme not in ("http", "https") or not host:
+                raise ValueError(f"--vllm-url must be an http(s) URL, got {vllm_url!r}")
+            if host.endswith(".hf.jobs") and not _HF_JOBS_HOST_RE.fullmatch(host):
+                raise ValueError(
+                    f"--vllm-url host {host!r} is not an exposed HF Jobs port; paste the eval-vllm "
+                    "'Exposed ports' URL (https://<24-hex job id>--8000.hf.jobs)"
+                )
             url_setup = (
-                f'VLLM_BASE={shlex.quote(clean_url)}; '
+                f"VLLM_BASE={shlex.quote(clean_url)}; "
                 'export OPENAI_API_KEY="${HF_TOKEN:-EMPTY}"; '
                 'CURL_AUTH=(-H "Authorization: Bearer ${HF_TOKEN}"); '
             )
@@ -368,7 +419,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model-path", default="google/gemma-4-26B-A4B-it")
     parser.add_argument("--output-subdir", default=None)
     parser.add_argument("--hub-model-id", default=None)
-    parser.add_argument("--adapter-dir", default=None, help="Adapter path inside /outputs for merge stage.")
+    parser.add_argument(
+        "--adapter-dir",
+        default=None,
+        help="Adapter path inside /outputs: merge input, or a LoRA eval-vllm serves on --model-path.",
+    )
+    parser.add_argument(
+        "--evict-subdir",
+        default=None,
+        help="For merge: remove this merged/ bucket base (the staged --model-path) after a successful merge and "
+        "before the upload, since the bucket quota holds one merged model.",
+    )
     parser.add_argument("--dataset", default="badoot/zero-trust-gemma4-rl")
     parser.add_argument("--network-group", default="halo-zt-grpo")
     parser.add_argument("--network-alias", default="vllm")
@@ -405,6 +466,7 @@ def main() -> None:
         output_subdir=args.output_subdir,
         hub_model_id=args.hub_model_id,
         adapter_dir=args.adapter_dir,
+        evict_subdir=args.evict_subdir,
         dataset=args.dataset,
         network_group=args.network_group,
         network_alias=args.network_alias,
