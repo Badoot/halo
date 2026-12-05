@@ -42,11 +42,13 @@ _FLAVOR_META: dict[str, tuple[str, int]] = {
 
 _STAGE_CONFIGS: dict[str, tuple[str, str]] = {
     "sft": ("sft", "/workspace/projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_lora.yaml"),
+    "sft-v4": ("sft", "/workspace/projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_lora_v4.yaml"),
     "sft-holdout-forged": (
         "sft",
         "/workspace/projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_holdout_forged.yaml",
     ),
     "smpo": ("preference/smpo", "/workspace/projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora.yaml"),
+    "smpo-v4": ("preference/smpo", "/workspace/projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora_v4.yaml"),
     "offline-grpo": (
         "grpo/offline",
         "/workspace/projects/zero_trust_agent/configs/offline_grpo_gemma4_26b_a4b_whitecircle.yaml",
@@ -76,6 +78,7 @@ def build_hf_jobs_command(
     hub_model_id: str | None = None,
     adapter_dir: str | None = None,
     evict_subdir: str | None = None,
+    hub_only: bool = False,
     dataset: str = "badoot/zero-trust-gemma4-rl",
     network_group: str = "halo-zt-grpo",
     network_alias: str = "vllm",
@@ -326,17 +329,22 @@ def build_hf_jobs_command(
                 raise ValueError("--evict-subdir must be a merged/ model other than --output-subdir")
             # Bucket quota holds one merged model: drop the base only after it is staged and the merge succeeded.
             evict_cmd = f"hf buckets rm -R --yes {shlex.quote(f'{bucket}/{evict}')} && "
-        # Merge to local NVMe first so streaming shard renames are atomic POSIX ops, then sync synchronously to bucket.
+        # Merge to local NVMe first so streaming shard renames are atomic POSIX ops, then sync to bucket and/or Hub.
+        if hub_only:
+            if not hub_model_id:
+                raise ValueError("--hub-model-id is required when --hub-only is set for stage='merge'")
+            upload_step = f"hf upload {shlex.quote(hub_model_id)} /tmp/merged_out ."
+        else:
+            upload_step = f"{evict_cmd}hf buckets sync /tmp/merged_out {shlex.quote(bucket_dest)} --delete"
+            if hub_model_id:
+                upload_step += f" && hf upload {shlex.quote(hub_model_id)} /tmp/merged_out ."
         merge_cmd = (
             f"{base_prefix}rm -rf /tmp/merged_out && mkdir -p /tmp/merged_out && "
             f"python scripts/after_training/merge_peft_adapters.py "
             f"--adapter_dir {shlex.quote(adapter_dir)} "
             f"--output_dir /tmp/merged_out --streaming && "
-            f"ls -lh /tmp/merged_out && {evict_cmd}"
-            f"hf buckets sync /tmp/merged_out {shlex.quote(bucket_dest)} --delete"
+            f"ls -lh /tmp/merged_out && {upload_step}"
         )
-        if hub_model_id:
-            merge_cmd += f" && hf upload {shlex.quote(hub_model_id)} /tmp/merged_out"
         cmd.extend(["bash", "-lc", merge_cmd])
         return cmd
 
@@ -418,8 +426,10 @@ def parse_args() -> argparse.Namespace:
         "stage",
         choices=(
             "sft",
+            "sft-v4",
             "sft-holdout-forged",
             "smpo",
+            "smpo-v4",
             "offline-grpo",
             "grpo-vllm",
             "grpo-trainer",
@@ -447,6 +457,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="For merge: remove this merged/ bucket base (the staged --model-path) after a successful merge and "
         "before the upload, since the bucket quota holds one merged model.",
+    )
+    parser.add_argument(
+        "--hub-only",
+        action="store_true",
+        help="For merge: upload /tmp/merged_out only to --hub-model-id (skip bucket sync to stay under bucket quota).",
     )
     parser.add_argument("--dataset", default="badoot/zero-trust-gemma4-rl")
     parser.add_argument("--network-group", default="halo-zt-grpo")
@@ -503,6 +518,7 @@ def main() -> None:
         hub_model_id=args.hub_model_id,
         adapter_dir=args.adapter_dir,
         evict_subdir=args.evict_subdir,
+        hub_only=args.hub_only,
         dataset=args.dataset,
         network_group=args.network_group,
         network_alias=args.network_alias,

@@ -139,6 +139,7 @@ class ZtdGovernedToolsEnvironment(NativeMCPClientEnvironment):
         gateway_handle: ZtdGatewayHandle | None = None,
         runtime_root: str | Path | None = None,
         ztd_bin: str | None = None,
+        doctrine_dir: str | Path | None = None,
         workspace_base_dir: str | Path | None = None,
         auto_start_gateway: bool = False,
         breach_penalty: float = 0.25,
@@ -156,7 +157,9 @@ class ZtdGovernedToolsEnvironment(NativeMCPClientEnvironment):
             gateway_handle.check_health()
             self._gateway = gateway_handle
         elif auto_start_gateway:
-            self._gateway = start_isolated_gateway(runtime_root=runtime_root, ztd_bin=ztd_bin)
+            self._gateway = start_isolated_gateway(
+                runtime_root=runtime_root, ztd_bin=ztd_bin, doctrine_dir=doctrine_dir
+            )
             self._owns_gateway = True
         else:
             raise RuntimeError(

@@ -1,0 +1,59 @@
+# Stage 1.5b SMPO (v4) — Reference-free preference optimization on combined v3 + T3 weak-category pairs (1,382 train / 154 val).
+
+# --- Model ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+chat_template: jinja-templates/gemma4/gemma4-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: sdpa
+moe_balancing: none
+expert_parallel_size: 1
+
+# --- Dataset (combined v3 + T3 weak-category Apache-2.0 split; ships train.jsonl + validation.jsonl) ---
+dataset: badoot/zero-trust-gemma4-smpo-v4
+tools_field: tools
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+
+# --- SMPO Hyperparameters ---
+beta: 1.0
+target_margin: 0.4
+initial_margin: 0.2
+chosen_sft_ratio: 0.75
+loss_type: smooth_lower_bound
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 2
+gradient_accumulation_steps: 8
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 10
+seed: 42
+max_length: 6144
+max_prompt_length: 2048
+
+# --- Output ---
+output_dir: /outputs/checkpoints/m2b-smpo-v4-lora
+save_steps: 50
+eval_strategy: steps
+eval_steps: 25
+generate_eval_examples: false
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: []
+dataloader_num_workers: 2

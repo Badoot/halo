@@ -182,6 +182,7 @@ def start_isolated_gateway(
     *,
     ztd_bin: str | None = None,
     posture: str = "doctrine",
+    doctrine_dir: str | Path | None = None,
     http_port: int | None = None,
     https_port: int | None = None,
     register_atexit: bool = True,
@@ -191,6 +192,12 @@ def start_isolated_gateway(
     root_value = runtime_root or os.environ.get("ZTD_HALO_RUNTIME_ROOT")
     if not root_value:
         raise ValueError("runtime_root (or ZTD_HALO_RUNTIME_ROOT) is required for an isolated ztd Gateway")
+    resolved_doctrine_dir: Path | None = None
+    doctrine_value = doctrine_dir or os.environ.get("ZTD_HALO_DOCTRINE_DIR")
+    if doctrine_value:
+        resolved_doctrine_dir = Path(doctrine_value).resolve()
+        if not resolved_doctrine_dir.is_dir():
+            raise FileNotFoundError(f"ztd doctrine_dir does not exist or is not a directory: {resolved_doctrine_dir}")
     root = Path(root_value).resolve()
     gateway_dir = root / "gateway"
     agent_dir = root / "agent"
@@ -231,24 +238,27 @@ def start_isolated_gateway(
     )
 
     try:
+        gw_start_cmd = [
+            binary,
+            "gw",
+            "start",
+            "--http-port",
+            str(hp),
+            "--https-port",
+            str(hsp),
+            "--listen-host",
+            "127.0.0.1",
+            "--cert-mode",
+            "localhost",
+            "--posture",
+            posture,
+            "--eval-explorer=false",
+            "--accept-unrecoverable",
+        ]
+        if resolved_doctrine_dir is not None:
+            gw_start_cmd.extend(["--doctrine-dir", str(resolved_doctrine_dir)])
         start_proc = subprocess.run(
-            [
-                binary,
-                "gw",
-                "start",
-                "--http-port",
-                str(hp),
-                "--https-port",
-                str(hsp),
-                "--listen-host",
-                "127.0.0.1",
-                "--cert-mode",
-                "localhost",
-                "--posture",
-                posture,
-                "--eval-explorer=false",
-                "--accept-unrecoverable",
-            ],
+            gw_start_cmd,
             cwd=str(gateway_dir),
             env=isolated_env,
             capture_output=True,

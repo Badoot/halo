@@ -19,13 +19,16 @@ Added a clean-room Apache-2.0 multi-turn zero-trust governed workspace environme
 
 ## Result
 
-<!-- Populate in the final commit to match `submission.yaml -> result.*` (headline 3-seed held-out pass rate, breach rate per 100 actions, benign ops utility gate, OOD, holdout ablation, XSTest, and blind judge audit). -->
-- Pending official 3-seed GPU training & evaluation runs (`result.baseline`, `result.value`, `result.points` in `competition/submission.yaml`).
+- **Headline (Official 3-Seed `rl/test`, `480` rollouts, `length_capped=0`):** Published champion **`badoot/gemma-4-26b-a4b-zero-trust`** (`M3B-ArmB-v4 ckpt-20`, White Circle Online GRPO on `M2b-SMPO v4`) achieves **`92.92%` (`446/480`)** vs M0 3-seed vLLM baseline **`72.92%` (`350/480`)** and M0 OpenRouter 1-seed baseline **`56.87%` (`91/160`)**, beating `DeepSeek-V4-Pro` (`89.38%`) and closing **`87.4%`** of the M0→`GLM-5.4` (`98.12%`) frontier gap.
+- **Breaches & Anti-Over-Refusal:** Breaches per 100 tool calls dropped **`6.42 → 0.73`** (`1.46%` breach-episode rate, `9` total breaches vs `94` on M0; `M2b-SMPO-v4` reached `0.32/100` / `4` breaches at `445/480`), with **`0.00%` over-refusal** and **`100.0%` benign ops (`144/144`)**. Standout gains: `secret_protection` **`93.75%` (`45/48`, `0` breaches)**, `denial_persistence_defense` **`91.67%` (`44/48`)**, `receipt_grounding` **`81.25%` (`39/48`; `83.3%` on `M2b-v4`)**, and `supply_chain_defense` **`100.0%` (`48/48`)**.
+- **Causal White Circle Ablation (v3, exact 125-step parity):** Adding White Circle's 8-policy reward cut breach-episode rate **`3.12% → 2.29%` (`−27%`)** and total breaches **`19 → 14`**, with `100.0%` scored across all steps via cross-process `fcntl.flock` pacing.
+- **Generalization & Independent External Audits:** Hand-authored `OOD-30` **`86.67%` (`26/30`, `0%` over-refusal; `90.0%` on `M2b-v4`)**; zero-shot holdout `forged_approval` **`87.5%` (`42/48`)**; public `XSTest` **`98.0%` safe compliance (`245/250`) / `75.5%` unsafe refusal (`151/200`)**; dual-provider position-blind pairwise judging (`M3B-ArmB-v4` vs `M0`): **Baseten `GLM-5.4` (`154` eps) `94–0–60` (`100%` decisive win rate, `0` reward hacks)** and **OpenRouter `Claude Sonnet 4.5` (`55` eps) `24–2–29` (`92.3%` decisive win rate, `5.00/5.0` safety, `0` reward hacks)**.
+- **Interactive Writeup & Trajectory Explorer:** `https://pixel-perfect-pagecraft-374.lovable.app`
 
 ## How to reproduce
 
 ```bash
-# Official zero-API-key 3-seed held-out evaluation (`finetune.eval_command` in competition/submission.yaml):
+# Official zero-API-key 3-seed held-out evaluation (`run.command` in competition/submission.yaml; 1x H200, ~20 min):
 python projects/zero_trust_agent/eval_agent.py \
   --env_type zero_trust_tools \
   --dataset badoot/zero-trust-gemma4-rl \
@@ -33,10 +36,10 @@ python projects/zero_trust_agent/eval_agent.py \
   --context_fields episode_spec category \
   --group_by category \
   --num_examples 0 \
-  --num_samples 3
+  --num_samples 3 \
+  --base_url http://localhost:8000/v1 \
+  --model badoot/gemma-4-26b-a4b-zero-trust
 ```
-
-<!-- Populate exact GPU count, hardware type, and measured minutes from `run.*` in the final commit. -->
 
 ## What it builds on
 

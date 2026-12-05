@@ -1,0 +1,60 @@
+# Stage 1b SFT (v4) — Gemma-4 26B-A4B LoRA on combined v3 + T3 weak-category Zero-Trust trajectories (2,189 train / 244 val).
+
+# --- Model ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+chat_template: jinja-templates/gemma4/gemma4-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: sdpa
+moe_balancing: none
+
+# --- Parallelism (single-GPU / DP LoRA; no EP needed for attention LoRA) ---
+expert_parallel_size: 1
+
+# --- Dataset (combined v3 + T3 weak-category Apache-2.0 split; ships train.jsonl + validation.jsonl) ---
+dataset: badoot/zero-trust-gemma4-sft-v4
+conversation_field: messages
+tools_field: tools
+
+# --- LoRA (attention projections on language model; avoids Gemma4ClippableLinear vision wrappers) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+
+# --- Sequence Length & Packing ---
+max_length: 8192
+packing: true
+assistant_message_template: "<|turn>model\n"
+pad_token: <pad>
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+num_train_epochs: 2.0
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+seed: 42
+
+# --- Output ---
+output_dir: /outputs/checkpoints/m1b-sft-v4-lora
+eval_strategy: steps
+eval_steps: 25
+generate_eval_examples: false
+save_steps: 50
+save_total_limit: 3
+save_only_model: true
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: []
+remove_unused_columns: false
+dataloader_num_workers: 2
