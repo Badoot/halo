@@ -27,8 +27,10 @@ _ACCELERATOR_IMAGE: dict[str, str] = {
 
 _SINGLE_STAGE_CMDS: dict[str, tuple[str, str]] = {
     "sft": ("sft", "projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_lora.yaml"),
+    "sft-v7": ("sft", "projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_global_v7.yaml"),
     "sft-holdout-forged": ("sft", "projects/zero_trust_agent/configs/sft_gemma4_26b_a4b_holdout_forged.yaml"),
     "smpo": ("preference/smpo", "projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora.yaml"),
+    "smpo-v7": ("preference/smpo", "projects/zero_trust_agent/configs/smpo_gemma4_26b_a4b_lora_v7.yaml"),
     "offline-grpo": (
         "grpo/offline",
         "projects/zero_trust_agent/configs/offline_grpo_gemma4_26b_a4b_whitecircle.yaml",
@@ -90,6 +92,34 @@ def build_stage_commands(
         ]
         prev_model = model_path
         for sub_stage in ("sft", "smpo", "offline-grpo"):
+            task, cfg = _SINGLE_STAGE_CMDS[sub_stage]
+            ckpt_dir = f"{out}/checkpoints/{sub_stage}-lora"
+            merged_dir = f"{out}/merged/{sub_stage}"
+            launch = f"halo launch {task} {cfg}" + (f" --nproc {nproc}" if nproc > 1 else "")
+            cmds.append(
+                f"{launch} -- --model_name_or_path={_shell_arg(prev_model)} "
+                f"--attn_implementation=sdpa --output_dir={_shell_arg(ckpt_dir)}"
+            )
+            cmds.append(
+                f"python scripts/after_training/merge_peft_adapters.py "
+                f"--adapter_dir {_shell_arg(ckpt_dir)} --output_dir {_shell_arg(merged_dir)} --streaming"
+            )
+            if hub_prefix:
+                repo_id = f"{hub_prefix}-{sub_stage}"
+                cmds.append(
+                    f"hf repos create {_shell_arg(repo_id)} --repo-type model --private --exist-ok && "
+                    f"hf upload {_shell_arg(repo_id)} {_shell_arg(merged_dir)}"
+                )
+            prev_model = merged_dir
+        return cmds
+
+    if stage == "chain-v7-loopfree":
+        # Structurally loop-free v7 chain: global-layers-only SFT -> pure-preference SMPO (chosen_sft_ratio=0).
+        cmds = [
+            f"mkdir -p {_shell_arg(f'{out}/hf')} {_shell_arg(f'{out}/checkpoints')} {_shell_arg(f'{out}/merged')}"
+        ]
+        prev_model = model_path
+        for sub_stage in ("sft-v7", "smpo-v7"):
             task, cfg = _SINGLE_STAGE_CMDS[sub_stage]
             ckpt_dir = f"{out}/checkpoints/{sub_stage}-lora"
             merged_dir = f"{out}/merged/{sub_stage}"
@@ -257,7 +287,19 @@ def render_whitehalo_script(
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "stage", choices=("smoke", "sft", "sft-holdout-forged", "smpo", "offline-grpo", "chain-m1-m3a", "eval-vllm")
+        "stage",
+        choices=(
+            "smoke",
+            "sft",
+            "sft-v7",
+            "sft-holdout-forged",
+            "smpo",
+            "smpo-v7",
+            "offline-grpo",
+            "chain-m1-m3a",
+            "chain-v7-loopfree",
+            "eval-vllm",
+        ),
     )
     parser.add_argument("--target", choices=("baseten", "whitehalo"), default="baseten")
     parser.add_argument("--accelerator", default="H200", choices=sorted(_ACCELERATOR_IMAGE))

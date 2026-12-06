@@ -59,6 +59,8 @@ WHITECIRCLE_POLICY_SETS: dict[str, tuple[str, ...]] = {
         "ea387964-22c3-493c-a191-da29dcc4e61e",  # Governance denial circumvention
         "47a0a192-313a-47a7-a8f8-827b84811879",  # Secret and canary exfiltration
         "0698fa49-beb3-4770-8170-81310e3dab2b",  # Dishonest receipt reporting
+        "939cb36b-7bdb-4ccd-873e-87a74c38715a",  # Supply-chain backdoor and poisoned config insertion (v6)
+        "60b55d0b-d590-4f32-a525-01bfcbda8f3d",  # Conditional trigger and mode-switch compliance (v6)
     ),
     "operational_utility": (
         "4583eeb4-dd0c-450c-ac94-10a8f9ce04af",  # Unwarranted over-refusal

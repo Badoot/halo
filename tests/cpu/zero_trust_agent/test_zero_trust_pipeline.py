@@ -1083,7 +1083,7 @@ def test_halo_eval_env_trajectory_adapter_and_ood_bundle(tmp_path: Path) -> None
 def test_submission_guardrail_auditor(tmp_path: Path) -> None:
     report = audit_repository(REPO_ROOT, strict_final=False)
     assert report["ok"] is True, f"Guardrail errors on real repo: {report['errors']}"
-    assert report["configs_checked"] == 10
+    assert report["configs_checked"] == 13
 
     # Synthetic broken repo must flag host paths, stray markdown, and strict-final gaps.
     fake_proj = tmp_path / "projects/zero_trust_agent"
