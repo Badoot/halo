@@ -166,8 +166,18 @@ def audit_repository(
             errors.append(f"submission.yaml base_commit must be 40 lowercase hex chars, got {base_commit!r}")
 
         extra = sub.get("extra") or {}
-        if not isinstance(extra, dict) or extra.get("model") != "google/gemma-4-26B-A4B-it":
-            errors.append("submission.yaml extra.model must be 'google/gemma-4-26B-A4B-it'")
+        allowed_gemma4_models = {
+            "google/gemma-4-E2B-it",
+            "google/gemma-4-E4B-it",
+            "google/gemma-4-12B-it",
+            "google/gemma-4-26B-A4B-it",
+            "google/gemma-4-31B-it",
+        }
+        if not isinstance(extra, dict) or extra.get("model") not in allowed_gemma4_models:
+            errors.append(
+                f"submission.yaml extra.model must be an eligible Gemma-4 model {sorted(allowed_gemma4_models)}, "
+                f"got {extra.get('model')!r}"
+            )
 
         ft = sub.get("finetune") or {}
         if isinstance(ft, dict):

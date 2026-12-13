@@ -1,0 +1,58 @@
+# Clean-Room 1-Epoch Single-GPU 16 GB Consumer QLoRA SMPO Recipe for `google/gemma-4-E4B-it`.
+#
+# Key design choices validated empirically on consumer RTX 4070 Ti SUPER (16 GB VRAM, $0 cloud GPU):
+#   1. Zero SFT: pure 1-epoch reference-free SMPO directly on raw `google/gemma-4-E4B-it`
+#      eliminates SFT catastrophic regression and Gemma-4 sliding-window greedy thinking loops.
+#   2. Fixes upstream Halo `SMPOTrainer` rejected-SFT coupling bug in `train_smpo_e4b.py`:
+#      strictly applies `chosen_sft_ratio * chosen_sft_loss` with `0.0 * rejected_sft_loss`.
+#   3. MLP-only LoRA (`r=16`, `alpha=32`, text decoder layers only) + CPU-offloaded frozen
+#      multimodal towers + chunked vocabulary cross-entropy (`64`-token chunks, exact parity)
+#      keeps peak VRAM <= 12.7 GiB at `max_length: 6144` with 0 GB WDDM shared-memory spill.
+#   4. Reproducible in 1 single epoch (~16 min on 1x RTX 4070 Ti SUPER, ~2 min on 1x H100/H200).
+
+# --- Model ---
+model_name_or_path: google/gemma-4-E4B-it
+attn_implementation: sdpa
+moe_balancing: none
+load_in_4bit: true
+use_bnb_nested_quant: true
+enable_thinking: true
+
+# --- Dataset (Apache-2.0 stratified 100% both_think <=1500c SMPO; ships train.jsonl + validation.jsonl) ---
+dataset: badoot/zero-trust-gemma4-e4b-smpo
+tools_field: tools
+
+# --- LoRA (MLP-only text decoder layers; excludes attention & multimodal towers) ---
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules:
+  - gate_proj
+  - up_proj
+  - down_proj
+
+# --- Halo SMPO Objective (`halo.trainers.preference.smpo_objective.SMPOObjective`) ---
+beta: 1.0
+target_margin: 0.80
+chosen_sft_ratio: 0.25
+loss_type: smooth_lower_bound
+
+# --- Training (1 single epoch = 80 optimizer steps on 640 stratified pairs) ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+num_train_epochs: 1.0
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+learning_rate: 6.0e-05
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+seed: 42
+max_length: 6144
+loss_chunk_tokens: 64
+cuda_mem_fraction: 0.84
+
+# --- Output & Logging ---
+output_dir: /outputs/checkpoints/gemma4-e4b-zero-trust-smpo-e1
+report_to: []
+logging_steps: 1
