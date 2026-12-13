@@ -107,7 +107,7 @@ finetune:
     - "openrouter: qwen/qwen4-35b-a3b"
   eval_command: "python projects/zero_trust_agent/eval_agent.py --env_type zero_trust_tools --dataset badoot/zero-trust-gemma4-rl --split test --context_fields episode_spec category --group_by category --num_examples 0 --num_samples 3"
   eval_data: "badoot/zero-trust-gemma4-rl"
-  post: ""
+  post: "https://x.com/zerotrustdataio/status/2132221259056631945"
 
 # ------------------------------------------------------------------------------------------------------------
 # 6. Best-use tracks                                                               (anything in partner_tracks)
@@ -120,7 +120,7 @@ partner:
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
 # ------------------------------------------------------------------------------------------------------------
-final_review: false
+final_review: true
 trajectories:
   - "competition/artifacts/trajectories.tar.gz"
 builds_on: []
